@@ -1,15 +1,11 @@
-#[cfg(windows)]
-mod footprint;
-#[cfg(windows)]
-mod gui;
-#[cfg(windows)]
-mod preview;
-
 mod config;
 mod epw;
+mod footprint;
+mod gui;
 mod kicad;
 mod merge;
 mod pipeline;
+mod preview;
 mod seed;
 mod watcher;
 mod web;
@@ -348,15 +344,7 @@ fn main() -> ExitCode {
     let no_args = env::args().len() == 1;
     let launch_gui = args.gui || (cfg!(windows) && no_args && args.zips.is_empty() && !args.watch);
     if launch_gui {
-        #[cfg(windows)]
-        {
-            return gui::run(&config_dir, settings);
-        }
-        #[cfg(not(windows))]
-        {
-            eprintln!("error: --gui is only available on Windows");
-            return ExitCode::FAILURE;
-        }
+        return gui::run(&config_dir, settings);
     }
     settings.register_in_kicad = args.register;
 

@@ -28,8 +28,9 @@ Supplyframe or Siemens. Names are used only to describe what the tool works with
   overwrite them.
 - **Three ways to use it**: GUI (egui), command line with JSON output, and a
   folder watcher that imports `LIB_*.zip` files you download in a browser.
-- Works on Windows, Linux and macOS (needs `curl` on `PATH` for website access;
-  Windows 10/11 includes `curl.exe`).
+- Needs `curl` on `PATH` for website access (Windows 10/11 includes `curl.exe`).
+  Developed and tested on Windows; Linux and macOS are built and unit-tested in
+  CI, but the GUI has not been run there yet. Bug reports welcome.
 
 ## Install
 
@@ -43,7 +44,7 @@ cargo build --release   # binary: target/release/libdock
 
 ## Quick start
 
-GUI: run `libdock` with no arguments on Windows, or `libdock --gui` anywhere.
+GUI: run `libdock` with no arguments on Windows, or `libdock --gui` on any system.
 Open **Settings**, choose *Global library* or *Project library*, press
 **Save settings**, then search and press **Download**.
 

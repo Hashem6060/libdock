@@ -202,7 +202,7 @@ enum UiEvent {
     },
 }
 
-/// Open the egui application. Called from `main` on Windows.
+/// Open the egui application.
 pub fn run(config_dir: &Path, settings: Settings) -> ExitCode {
     let config_dir = config_dir.to_path_buf();
     let options = eframe::NativeOptions {
