@@ -1,0 +1,22 @@
+[package]
+name = "libdock"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.95"
+description = "Search Component Search Engine and import symbols, footprints and 3D models into a KiCad library"
+license = "GPL-3.0-or-later"
+readme = "README.md"
+repository = "https://github.com/Hashem6060/libdock"
+keywords = ["kicad", "eda", "pcb", "footprint", "component-library"]
+categories = ["command-line-utilities", "gui"]
+exclude = ["/docs/evidence/", "/.github/", "/*.epw"]
+
+[dependencies]
+eframe = "0.37"
+rfd = "0.15"
+png = "0.18"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[profile.release]
+opt-level = 2
+strip = true

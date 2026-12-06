@@ -1,0 +1,11 @@
+/target/
+/.test-*/
+/.libdock-web-*/
+*.log
+# Downloaded vendor archives and metadata are not part of the project.
+/*.epw
+/LIB_*.zip
+# Local reverse-engineering notes about the third-party tool that inspired
+# this project. They contain disassembly of proprietary software and must
+# not be published.
+/docs/evidence/

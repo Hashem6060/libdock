@@ -1,0 +1,128 @@
+# libdock
+
+Search the [Component Search Engine](https://componentsearchengine.com)
+catalogue and import symbols, footprints and 3D models straight into a
+**KiCad** library. One window, or one command, from part number to a part you
+can place.
+
+libdock is free software under the GPL-3.0-or-later. It is an independent,
+community project: it is **not affiliated with or endorsed by** KiCad, SamacSys,
+Supplyframe or Siemens. Names are used only to describe what the tool works with.
+
+> **Status: early (0.x).** It works, but it depends on an unofficial web
+> interface that can change without notice. See [Limitations](#limitations).
+
+## Features
+
+- **Search** with a manufacturer filter, 25 results per page, and the site's
+  model-availability badges (symbol / footprint / 3D).
+- **Preview** before downloading: the real footprint drawn from the part's own
+  `.kicad_mod` (pads, silkscreen, fab, courtyard; pan and zoom) and the site's
+  3D render.
+- **One-click import** into a global library shared by all projects, or into a
+  library inside one KiCad project (3D paths use `${KIPRJMOD}`, so the project
+  stays portable).
+- **Safe KiCad registration**: adds or updates only the single `Libdock_Parts`
+  entry in `sym-lib-table` / `fp-lib-table`, after making a one-time
+  `*.libdock.bak` backup. Existing parts are skipped unless you ask to
+  overwrite them.
+- **Three ways to use it**: GUI (egui), command line with JSON output, and a
+  folder watcher that imports `LIB_*.zip` files you download in a browser.
+- Works on Windows, Linux and macOS (needs `curl` on `PATH` for website access;
+  Windows 10/11 includes `curl.exe`).
+
+## Install
+
+From source (Rust 1.95 or newer):
+
+```sh
+cargo install --path .
+# or
+cargo build --release   # binary: target/release/libdock
+```
+
+## Quick start
+
+GUI: run `libdock` with no arguments on Windows, or `libdock --gui` anywhere.
+Open **Settings**, choose *Global library* or *Project library*, press
+**Save settings**, then search and press **Download**.
+
+Command line:
+
+```sh
+libdock --search STM32 --json
+libdock --search STM32 --manufacturer STMicroelectronics --page 2
+libdock --part "/part-view/NE555DR/Texas%20Instruments" --json
+libdock --download NE555DR                       # import into the global library
+libdock --download NE555DR --project "C:\Projects\My Board" --register
+libdock LIB_NE555DR.zip                          # import an archive you downloaded
+libdock --downloads-dir ~/Downloads --watch      # import archives as they appear
+```
+
+A `REF` is a `/part-view/` URL, `PART_NUMBER|MANUFACTURER`, a bare part number
+or a numeric part ID. Restart KiCad (or reopen the project) after the first
+registration so it re-reads its library tables.
+
+### Options
+
+| Option | Meaning |
+| --- | --- |
+| `--search <TERM>` | Search the catalogue. |
+| `--page <N>`, `--limit <N>` | Result page (25 per page) / max results. |
+| `--manufacturer <NAME>` | Restrict a search to one manufacturer. |
+| `--part <REF>` | Show part metadata. |
+| `--download <REF>` | Download the ZIP and import it (unless `--no-import`). |
+| `--json` | Machine-readable output for website commands. |
+| `--library-dir <DIR>` | Global library folder. |
+| `--project <DIR>` | Save into `<DIR>/libs/libdock` of a KiCad project. |
+| `--register` | List the library in KiCad's library tables. |
+| `--overwrite` | Replace parts that already exist in the library. |
+| `--downloads-dir <DIR>` | Folder for ZIPs / folder to watch. |
+| `--watch`, `--interval <S>` | Headless folder watcher and its poll interval. |
+| `--config-dir <DIR>` | Where `libraries.xml` and `settings.xml` live. |
+| `--save-config` | Write the effective settings and exit. |
+| `--gui` | Open the GUI. |
+| `--version` | Print the version. |
+
+Environment: `LIBDOCK_BASE_URL`, `LIBDOCK_MAX_DOWNLOAD_MB` (overrides),
+`LIBDOCK_EMAIL` / `LIBDOCK_PASSWORD` (optional sign-in; downloads work without
+an account).
+
+## What gets written
+
+```
+<library-dir>/
+├── Libdock_Parts.kicad_sym      # KiCad 6+ symbols
+├── Libdock_Parts.lib            # legacy symbols
+├── Libdock_Parts.dcm            # legacy symbol descriptions
+├── Libdock_Parts.pretty/        # footprints (*.kicad_mod)
+└── Libdock_Parts.3dshapes/      # 3D models (*.stp)
+```
+
+The global folder defaults to `Documents/KiCad/libdock`; the project folder to
+`libs/libdock`. Footprint `(model ...)` paths are rewritten to point at the
+library's `3dshapes` folder (absolute for the global library, `${KIPRJMOD}`
+for a project library).
+
+## Limitations
+
+- **Unofficial interface.** There is no public API. libdock reads the site's
+  HTML and a download endpoint, so a markup or access-policy change can break
+  search or download until the code is updated.
+- **Your responsibility.** Use the catalogue and the downloaded models in line
+  with the provider's terms and each model's license. libdock does not store
+  or share anything.
+- The site returns at most 40 pages (1,000 results) per query; narrow the
+  search or filter by manufacturer.
+- Parts that only have a "model request" page have nothing to download.
+- That KiCad's own application lists the library after a restart has not been
+  checked automatically; entries follow the format KiCad writes itself.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Release notes are in
+[CHANGELOG.md](CHANGELOG.md).
+
+## License
+
+GPL-3.0-or-later. See [LICENSE](LICENSE).
