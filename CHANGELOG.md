@@ -6,6 +6,15 @@ All notable changes to this project are documented here. The format follows
 
 ## Unreleased
 
+### Added
+
+- Logo and application icon (window, taskbar and Windows executable).
+- Documentation wiki.
+
+### Changed
+
+- GUI accent color is now amber, replacing the blue of the original design.
+
 ## 0.1.0 - 2026-12-06
 
 First public release.

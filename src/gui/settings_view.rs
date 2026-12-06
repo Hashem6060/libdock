@@ -432,7 +432,7 @@ impl LoaderApp {
 /// A selectable card with a radio dot, a title and a description.
 fn option_card(ui: &mut egui::Ui, selected: bool, title: &str, body: &str) -> egui::Response {
     let (fill, border) = if selected {
-        (Color32::from_rgb(19, 38, 70), ACCENT)
+        (Color32::from_rgb(46, 34, 12), ACCENT)
     } else {
         (FIELD, CARD_BORDER)
     };

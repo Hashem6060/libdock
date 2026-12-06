@@ -9,13 +9,23 @@ readme = "README.md"
 repository = "https://github.com/Hashem6060/libdock"
 keywords = ["kicad", "eda", "pcb", "footprint", "component-library"]
 categories = ["command-line-utilities", "gui"]
-exclude = ["/docs/evidence/", "/.github/", "/*.epw"]
+exclude = [
+    "/docs/evidence/",
+    "/.github/",
+    "/*.epw",
+    "/assets/banner.png",
+    "/assets/social-preview.png",
+    "/assets/build_assets.py",
+]
 
 [dependencies]
 eframe = "0.37"
 rfd = "0.15"
 png = "0.18"
 zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
 
 [profile.release]
 opt-level = 2

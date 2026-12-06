@@ -1,3 +1,14 @@
+<p align="center">
+  <img src="assets/banner.png" alt="libdock: search parts, dock them into KiCad" width="100%">
+</p>
+
+<p align="center">
+  <a href="https://github.com/Hashem6060/libdock/actions/workflows/ci.yml"><img src="https://github.com/Hashem6060/libdock/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/Hashem6060/libdock/releases/latest"><img src="https://img.shields.io/github/v/release/Hashem6060/libdock?color=F59E0B" alt="Latest release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-F59E0B" alt="License: GPL-3.0-or-later"></a>
+  <a href="https://github.com/Hashem6060/libdock/wiki"><img src="https://img.shields.io/badge/docs-wiki-F59E0B" alt="Documentation wiki"></a>
+</p>
+
 # libdock
 
 Search the [Component Search Engine](https://componentsearchengine.com)
@@ -11,6 +22,8 @@ Supplyframe or Siemens. Names are used only to describe what the tool works with
 
 > **Status: early (0.x).** It works, but it depends on an unofficial web
 > interface that can change without notice. See [Limitations](#limitations).
+
+![libdock window](assets/screenshot.png)
 
 ## Features
 
@@ -119,6 +132,11 @@ for a project library).
 - That KiCad's own application lists the library after a restart has not been
   checked automatically; entries follow the format KiCad writes itself.
 
+## Documentation
+
+Guides, a command reference and troubleshooting are in the
+[wiki](https://github.com/Hashem6060/libdock/wiki).
+
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). Release notes are in
@@ -126,4 +144,5 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Release notes are in
 
 ## License
 
-GPL-3.0-or-later. See [LICENSE](LICENSE).
+GPL-3.0-or-later. See [LICENSE](LICENSE). The logo and icons in `assets/` are
+original to this project and covered by the same license.

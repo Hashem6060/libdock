@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="libdock logo: the letters l and d drawn as PCB traces with vias">
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="#12151C"/>
+  <g transform="translate(2 10)" fill="none" stroke="#F59E0B" stroke-width="14" stroke-linecap="round" stroke-linejoin="round">
+    <!-- l -->
+    <path d="M80 58V176"/>
+    <!-- d: stem and chamfered bowl, like a routed trace -->
+    <path d="M172 58V176"/>
+    <path d="M172 110H142L116 136V150L142 176H172"/>
+  </g>
+  <g transform="translate(2 10)">
+    <!-- vias -->
+    <circle cx="80" cy="58" r="16" fill="#F59E0B"/>
+    <circle cx="80" cy="58" r="6" fill="#12151C"/>
+    <circle cx="172" cy="58" r="16" fill="#F59E0B"/>
+    <circle cx="172" cy="58" r="6" fill="#12151C"/>
+  </g>
+</svg>

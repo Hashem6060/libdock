@@ -41,9 +41,13 @@ const SECONDARY: Color32 = Color32::from_rgb(36, 48, 64);
 const SECONDARY_HOVER: Color32 = Color32::from_rgb(47, 61, 82);
 const TEXT: Color32 = Color32::from_rgb(230, 237, 243);
 const MUTED: Color32 = Color32::from_rgb(147, 161, 177);
-const ACCENT: Color32 = Color32::from_rgb(59, 130, 246);
-const ACCENT_HOVER: Color32 = Color32::from_rgb(96, 165, 250);
-const ACCENT_DARK: Color32 = Color32::from_rgb(29, 78, 146);
+const ACCENT: Color32 = Color32::from_rgb(245, 158, 11);
+const ACCENT_HOVER: Color32 = Color32::from_rgb(251, 191, 36);
+const ACCENT_DARK: Color32 = Color32::from_rgb(120, 72, 8);
+/// Text and icons drawn on top of a filled `ACCENT` surface.
+const ON_ACCENT: Color32 = Color32::from_rgb(18, 21, 28);
+/// Dark tile behind the logo mark.
+const LOGO_TILE: Color32 = Color32::from_rgb(18, 21, 28);
 const WHITE: Color32 = Color32::from_rgb(255, 255, 255);
 const SUCCESS: Color32 = Color32::from_rgb(74, 222, 128);
 const ERROR: Color32 = Color32::from_rgb(248, 113, 113);
@@ -202,11 +206,67 @@ enum UiEvent {
     },
 }
 
+/// The libdock mark (the letters "l" and "d" drawn as PCB traces with vias),
+/// painted in `rect`. Coordinates follow `assets/logo.svg`.
+fn paint_logo(painter: &egui::Painter, rect: egui::Rect) {
+    let scale = rect.width() / 240.0;
+    let at = |x: f32, y: f32| {
+        egui::pos2(
+            rect.min.x + (x - 8.0) * scale,
+            rect.min.y + (y - 8.0) * scale,
+        )
+    };
+    painter.rect_filled(rect, CornerRadius::same((56.0 * scale) as u8), LOGO_TILE);
+    let trace = Stroke::new(14.0 * scale, ACCENT);
+    let polyline = |points: &[(f32, f32)]| {
+        let points: Vec<egui::Pos2> = points.iter().map(|&(x, y)| at(x, y)).collect();
+        painter.add(egui::Shape::line(points.clone(), trace));
+        for point in points {
+            painter.circle_filled(point, trace.width / 2.0, ACCENT);
+        }
+    };
+    polyline(&[(82.0, 68.0), (82.0, 186.0)]);
+    polyline(&[(174.0, 68.0), (174.0, 186.0)]);
+    polyline(&[
+        (174.0, 120.0),
+        (144.0, 120.0),
+        (118.0, 146.0),
+        (118.0, 160.0),
+        (144.0, 186.0),
+        (174.0, 186.0),
+    ]);
+    for x in [82.0, 174.0] {
+        painter.circle_filled(at(x, 68.0), 16.0 * scale, ACCENT);
+        painter.circle_filled(at(x, 68.0), 6.0 * scale, LOGO_TILE);
+    }
+}
+
+/// The window icon, decoded from the embedded PNG.
+fn window_icon() -> Option<egui::IconData> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(
+        include_bytes!("../assets/icon-256.png").as_slice(),
+    ));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = decoder.read_info().ok()?;
+    let mut buffer = vec![0u8; reader.output_buffer_size()?];
+    let info = reader.next_frame(&mut buffer).ok()?;
+    if info.color_type != png::ColorType::Rgba {
+        return None;
+    }
+    buffer.truncate(info.buffer_size());
+    Some(egui::IconData {
+        rgba: buffer,
+        width: info.width,
+        height: info.height,
+    })
+}
+
 /// Open the egui application.
 pub fn run(config_dir: &Path, settings: Settings) -> ExitCode {
     let config_dir = config_dir.to_path_buf();
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
+            .with_icon(window_icon().unwrap_or_default())
             .with_title("libdock")
             .with_app_id("libdock")
             .with_inner_size(Vec2::new(1020.0, 880.0))
@@ -808,17 +868,8 @@ impl LoaderApp {
             .inner_margin(egui::Margin::symmetric(16, 10))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    // Logo mark.
-                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(38.0), egui::Sense::hover());
-                    ui.painter()
-                        .rect_filled(rect, CornerRadius::same(11), ACCENT);
-                    ui.painter().text(
-                        rect.center(),
-                        egui::Align2::CENTER_CENTER,
-                        "LL",
-                        FontId::proportional(16.0),
-                        WHITE,
-                    );
+                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(40.0), egui::Sense::hover());
+                    paint_logo(ui.painter(), rect);
                     ui.vertical(|ui| {
                         ui.add_space(1.0);
                         ui.label(
@@ -1898,7 +1949,7 @@ fn badge(ui: &mut egui::Ui, label: &str, available: bool) {
 
 fn nav_button(label: &str, active: bool) -> egui::Button<'static> {
     let fill = if active { ACCENT } else { SECONDARY };
-    let color = if active { WHITE } else { TEXT };
+    let color = if active { ON_ACCENT } else { TEXT };
     egui::Button::new(RichText::new(label).strong().color(color))
         .fill(fill)
         .stroke(Stroke::new(
@@ -1910,7 +1961,7 @@ fn nav_button(label: &str, active: bool) -> egui::Button<'static> {
 }
 
 fn primary_button(label: &str) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(label).strong().color(WHITE))
+    egui::Button::new(RichText::new(label).strong().color(ON_ACCENT))
         .fill(ACCENT)
         .stroke(Stroke::new(1.0, ACCENT_HOVER))
         .corner_radius(CornerRadius::same(10))
