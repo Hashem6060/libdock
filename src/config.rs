@@ -51,6 +51,10 @@ pub struct Settings {
     pub user_id: String,
     pub email: String,
     pub overwrite: bool,
+    /// Dark colour theme (the light theme when false).
+    pub dark_mode: bool,
+    /// Show search results as a grid of cards instead of a list.
+    pub grid_view: bool,
 }
 
 impl Default for Settings {
@@ -69,6 +73,8 @@ impl Default for Settings {
             user_id: String::new(),
             email: String::new(),
             overwrite: false,
+            dark_mode: true,
+            grid_view: false,
         }
     }
 }
@@ -222,6 +228,12 @@ impl Settings {
             if let Some(v) = xml_value(&xml, "KeepZip") {
                 settings.keep_zip = v.trim() != "0";
             }
+            if let Some(v) = xml_value(&xml, "Theme") {
+                settings.dark_mode = !v.trim().eq_ignore_ascii_case("light");
+            }
+            if let Some(v) = xml_value(&xml, "ResultsView") {
+                settings.grid_view = v.trim().eq_ignore_ascii_case("grid");
+            }
         }
 
         settings
@@ -254,12 +266,14 @@ impl Settings {
 
         let main = format!(
             "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n\
-             <Settings>\n  <DownloadsFolder>{}</DownloadsFolder>\n  <YourEcadTool>{}</YourEcadTool>\n  <AutoStart>False</AutoStart>\n  <userID>{}</userID>\n  <emailAddress>{}</emailAddress>\n  <KeepZip>{}</KeepZip>\n</Settings>\n",
+             <Settings>\n  <DownloadsFolder>{}</DownloadsFolder>\n  <YourEcadTool>{}</YourEcadTool>\n  <AutoStart>False</AutoStart>\n  <userID>{}</userID>\n  <emailAddress>{}</emailAddress>\n  <KeepZip>{}</KeepZip>\n  <Theme>{}</Theme>\n  <ResultsView>{}</ResultsView>\n</Settings>\n",
             xml_escape(&self.downloads_dir.to_string_lossy()),
             xml_escape(&self.ecad_tool),
             xml_escape(&self.user_id),
             xml_escape(&self.email),
             if self.keep_zip { "1" } else { "0" },
+            if self.dark_mode { "Dark" } else { "Light" },
+            if self.grid_view { "Grid" } else { "List" },
         );
         fs::write(config_dir.join("settings.xml"), main)?;
         Ok(())
@@ -352,6 +366,8 @@ mod tests {
             register_in_kicad: false,
             keep_zip: false,
             kicad_config_dir: Some(dir.join("kicad").join("10.0")),
+            dark_mode: false,
+            grid_view: true,
             ..Settings::default()
         };
         settings.save(&dir).unwrap();
@@ -365,6 +381,8 @@ mod tests {
         );
         assert!(!loaded.register_in_kicad);
         assert!(!loaded.keep_zip);
+        assert!(!loaded.dark_mode);
+        assert!(loaded.grid_view);
         assert_eq!(loaded.kicad_config_dir, settings.kicad_config_dir);
         // The legacy <Directory> element still names the effective library.
         let xml = fs::read_to_string(dir.join("libraries.xml")).unwrap();

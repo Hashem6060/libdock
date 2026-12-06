@@ -1,12 +1,11 @@
-//! Search-first egui/eframe GUI for the KiCad-only clone.
+//! Search-first egui/eframe GUI.
 //!
-//! The main view is intentionally simple: one search bar, the website's
-//! manufacturer filter, paging and sorting, and a scrollable result list
-//! showing which models each part includes. Download needs no account; library
-//! paths live behind the Settings button. Website work runs on background
-//! threads so the window stays responsive.
+//! This file holds the application state and everything that talks to the
+//! outside world on background threads (search, download, previews). The
+//! screens live in the modules below; `theme` and `widgets` are the design
+//! system they share.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -15,61 +14,42 @@ use std::thread;
 use std::time::Duration;
 
 use eframe::egui;
-use egui::{
-    Color32, Context, CornerRadius, FontFamily, FontId, Frame as CardFrame, RichText, Stroke,
-    TextStyle, Vec2,
-};
+use egui::{Color32, Context, CornerRadius, FontId, RichText, Stroke, Vec2};
 
 use crate::config::{Destination, Settings, DEFAULT_PROJECT_SUBDIR};
 use crate::footprint::{self, Footprint};
 use crate::kicad;
+use crate::library::LibraryPart;
 use crate::pipeline;
 use crate::preview::{self, FootprintView, RENDER_BACKGROUND};
 use crate::watcher::{self, LogSink, WatcherHandle};
 use crate::web::{Client, ModelZip, SearchPage, SearchResult, SignIn, SEARCH_PAGE_SIZE};
 use crate::zipio;
 
+mod chrome;
+mod detail_view;
+mod library_view;
+mod search_view;
 mod settings_view;
+mod theme;
+mod widgets;
 
-const WARNING: Color32 = Color32::from_rgb(251, 191, 36);
-const WARNING_BG: Color32 = Color32::from_rgb(44, 36, 14);
-const BG: Color32 = Color32::from_rgb(13, 17, 23);
-const CARD: Color32 = Color32::from_rgb(22, 28, 37);
-const CARD_BORDER: Color32 = Color32::from_rgb(42, 52, 68);
-const FIELD: Color32 = Color32::from_rgb(27, 36, 48);
-const SECONDARY: Color32 = Color32::from_rgb(36, 48, 64);
-const SECONDARY_HOVER: Color32 = Color32::from_rgb(47, 61, 82);
-const TEXT: Color32 = Color32::from_rgb(230, 237, 243);
-const MUTED: Color32 = Color32::from_rgb(147, 161, 177);
-const ACCENT: Color32 = Color32::from_rgb(245, 158, 11);
-const ACCENT_HOVER: Color32 = Color32::from_rgb(251, 191, 36);
-const ACCENT_DARK: Color32 = Color32::from_rgb(120, 72, 8);
-/// Text and icons drawn on top of a filled `ACCENT` surface.
-const ON_ACCENT: Color32 = Color32::from_rgb(18, 21, 28);
-/// Dark tile behind the logo mark.
-const LOGO_TILE: Color32 = Color32::from_rgb(18, 21, 28);
-const WHITE: Color32 = Color32::from_rgb(255, 255, 255);
-const SUCCESS: Color32 = Color32::from_rgb(74, 222, 128);
-const ERROR: Color32 = Color32::from_rgb(248, 113, 113);
+use library_view::LibraryPreview;
+use theme::p;
+use widgets::{ToastAction, ToastKind, Toasts};
 
-const LIGHT_BG: Color32 = Color32::from_rgb(246, 248, 251);
-const LIGHT_CARD: Color32 = Color32::from_rgb(255, 255, 255);
-const LIGHT_FIELD: Color32 = Color32::from_rgb(241, 245, 249);
-const LIGHT_BORDER: Color32 = Color32::from_rgb(203, 213, 225);
-const LIGHT_TEXT: Color32 = Color32::from_rgb(15, 23, 42);
-const LIGHT_MUTED: Color32 = Color32::from_rgb(100, 116, 139);
-
+/// Widest the content column grows to, in points.
+const MAX_CONTENT_WIDTH: f32 = 1120.0;
 const MAX_LOG_LINES: usize = 300;
 /// Side of the preview tiles in the result cards, in points.
 const THUMB: f32 = 88.0;
 /// Longest side, in pixels, of the 3D picture kept for a card.
 const THUMB_PIXELS: usize = 128;
-/// The tile colour behind 3D renders; matches `RENDER_BACKGROUND`.
-const RENDER_TILE: Color32 = Color32::from_rgb(226, 231, 238);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum View {
     Search,
+    Library,
     Settings,
     Detail,
 }
@@ -137,7 +117,7 @@ impl Sort {
 enum RowState {
     Idle,
     Downloading,
-    Done(String),
+    Done,
     Failed(String),
 }
 
@@ -206,41 +186,6 @@ enum UiEvent {
     },
 }
 
-/// The libdock mark (the letters "l" and "d" drawn as PCB traces with vias),
-/// painted in `rect`. Coordinates follow `assets/logo.svg`.
-fn paint_logo(painter: &egui::Painter, rect: egui::Rect) {
-    let scale = rect.width() / 240.0;
-    let at = |x: f32, y: f32| {
-        egui::pos2(
-            rect.min.x + (x - 8.0) * scale,
-            rect.min.y + (y - 8.0) * scale,
-        )
-    };
-    painter.rect_filled(rect, CornerRadius::same((56.0 * scale) as u8), LOGO_TILE);
-    let trace = Stroke::new(14.0 * scale, ACCENT);
-    let polyline = |points: &[(f32, f32)]| {
-        let points: Vec<egui::Pos2> = points.iter().map(|&(x, y)| at(x, y)).collect();
-        painter.add(egui::Shape::line(points.clone(), trace));
-        for point in points {
-            painter.circle_filled(point, trace.width / 2.0, ACCENT);
-        }
-    };
-    polyline(&[(82.0, 68.0), (82.0, 186.0)]);
-    polyline(&[(174.0, 68.0), (174.0, 186.0)]);
-    polyline(&[
-        (174.0, 120.0),
-        (144.0, 120.0),
-        (118.0, 146.0),
-        (118.0, 160.0),
-        (144.0, 186.0),
-        (174.0, 186.0),
-    ]);
-    for x in [82.0, 174.0] {
-        painter.circle_filled(at(x, 68.0), 16.0 * scale, ACCENT);
-        painter.circle_filled(at(x, 68.0), 6.0 * scale, LOGO_TILE);
-    }
-}
-
 /// The window icon, decoded from the embedded PNG.
 fn window_icon() -> Option<egui::IconData> {
     let mut decoder = png::Decoder::new(std::io::Cursor::new(
@@ -269,8 +214,8 @@ pub fn run(config_dir: &Path, settings: Settings) -> ExitCode {
             .with_icon(window_icon().unwrap_or_default())
             .with_title("libdock")
             .with_app_id("libdock")
-            .with_inner_size(Vec2::new(1020.0, 880.0))
-            .with_min_inner_size(Vec2::new(820.0, 680.0)),
+            .with_inner_size(Vec2::new(1120.0, 880.0))
+            .with_min_inner_size(Vec2::new(860.0, 660.0)),
         centered: true,
         run_and_return: false,
         ..Default::default()
@@ -320,6 +265,22 @@ struct LoaderApp {
     /// The settings as last saved or loaded, to show "unsaved changes".
     saved_snapshot: String,
     dark_mode: bool,
+    grid_view: bool,
+    first_run: bool,
+    focus_search: bool,
+    show_shortcuts: bool,
+    toasts: Toasts,
+    /// Time the current result page arrived, for the entrance animation.
+    results_at: f64,
+    search_error: Option<String>,
+    view_since: f64,
+    shown_view: View,
+    library: Vec<LibraryPart>,
+    library_names: HashSet<String>,
+    library_dir_seen: PathBuf,
+    library_filter: String,
+    library_open: Option<String>,
+    library_preview: Option<LibraryPreview>,
     view: View,
     query: String,
     filter: Filter,
@@ -350,7 +311,8 @@ struct LoaderApp {
 
 impl LoaderApp {
     fn new(config_dir: PathBuf, settings: Settings, ctx: Context) -> Self {
-        apply_theme(&ctx, true);
+        theme::install(&ctx, settings.dark_mode);
+        let first_run = !config_dir.join("libraries.xml").exists();
 
         let log_sink: LogSink = watcher::new_log_sink();
         let (event_tx, event_rx) = mpsc::channel();
@@ -376,6 +338,21 @@ impl LoaderApp {
             registration_key: String::new(),
             saved_snapshot: String::new(),
             dark_mode: true,
+            grid_view: false,
+            first_run,
+            focus_search: false,
+            show_shortcuts: false,
+            toasts: Toasts::default(),
+            results_at: 0.0,
+            search_error: None,
+            view_since: 0.0,
+            shown_view: View::Search,
+            library: Vec::new(),
+            library_names: HashSet::new(),
+            library_dir_seen: PathBuf::new(),
+            library_filter: String::new(),
+            library_open: None,
+            library_preview: None,
             view: View::Search,
             query: String::new(),
             filter: Filter::All,
@@ -408,6 +385,7 @@ impl LoaderApp {
         let loaded = app.settings.clone();
         app.fill_form(&loaded);
         app.saved_snapshot = format!("{:?}", app.current_settings());
+        app.refresh_library();
         app
     }
 
@@ -429,6 +407,8 @@ impl LoaderApp {
         settings.downloads_dir = PathBuf::from(self.downloads_dir.trim());
         settings.keep_zip = self.keep_zip;
         settings.overwrite = self.overwrite;
+        settings.dark_mode = self.dark_mode;
+        settings.grid_view = self.grid_view;
         settings.email = self.email.trim().to_string();
         settings.ecad_tool = "KiCad EDA".to_string();
         settings
@@ -450,6 +430,8 @@ impl LoaderApp {
         self.register_in_kicad = settings.register_in_kicad;
         self.keep_zip = settings.keep_zip;
         self.overwrite = settings.overwrite;
+        self.dark_mode = settings.dark_mode;
+        self.grid_view = settings.grid_view;
         self.email = settings.email.clone();
         self.registration_key.clear();
     }
@@ -859,187 +841,6 @@ impl LoaderApp {
         }
     }
 
-    /// Name, tabs and the destination chip.
-    fn ui_top_bar(&mut self, ui: &mut egui::Ui) {
-        CardFrame::new()
-            .fill(CARD)
-            .stroke(Stroke::new(1.0, CARD_BORDER))
-            .corner_radius(CornerRadius::same(14))
-            .inner_margin(egui::Margin::symmetric(16, 10))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(40.0), egui::Sense::hover());
-                    paint_logo(ui.painter(), rect);
-                    ui.vertical(|ui| {
-                        ui.add_space(1.0);
-                        ui.label(
-                            RichText::new("libdock")
-                                .size(17.0)
-                                .strong()
-                                .color(ui.visuals().text_color()),
-                        );
-                        ui.label(
-                            RichText::new("Component Search Engine for KiCad")
-                                .size(11.0)
-                                .color(ui.visuals().weak_text_color()),
-                        );
-                    });
-                    ui.add_space(18.0);
-                    let on_search = matches!(self.view, View::Search | View::Detail);
-                    if ui.add(nav_button("Search", on_search)).clicked() && !on_search {
-                        self.view = if self.detail.is_some() {
-                            View::Detail
-                        } else {
-                            View::Search
-                        };
-                    }
-                    if ui
-                        .add(nav_button("Settings", self.view == View::Settings))
-                        .clicked()
-                    {
-                        self.view = View::Settings;
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        self.ui_destination_chip(ui);
-                    });
-                });
-            });
-    }
-
-    /// Where parts are saved, and whether KiCad knows the library. Clicking it
-    /// opens the Settings.
-    fn ui_destination_chip(&mut self, ui: &mut egui::Ui) {
-        let settings = self.current_settings();
-        let (dot, state) = match &self.registration {
-            Some(Ok(status)) if status.complete() => (SUCCESS, "Registered in KiCad"),
-            Some(Ok(_)) => (WARNING, "Not registered in KiCad yet"),
-            Some(Err(_)) => (WARNING, "KiCad setup incomplete"),
-            None => (MUTED, ""),
-        };
-        let place = match settings.destination {
-            Destination::Global => "Global library".to_string(),
-            Destination::Project => match settings.project_dir.file_name() {
-                Some(name) => format!("Project: {}", name.to_string_lossy()),
-                None => "Project: not chosen".to_string(),
-            },
-        };
-        let library = settings.library_dir();
-        let mut job = egui::text::LayoutJob::default();
-        job.append(
-            "● ",
-            0.0,
-            egui::TextFormat {
-                font_id: FontId::proportional(13.0),
-                color: dot,
-                ..Default::default()
-            },
-        );
-        job.append(
-            &format!("{}  ·  {}", place, short_path(&library, 40)),
-            0.0,
-            egui::TextFormat {
-                font_id: FontId::proportional(13.0),
-                color: ui.visuals().text_color(),
-                ..Default::default()
-            },
-        );
-        let response = ui.add(
-            egui::Button::new(job)
-                .fill(SECONDARY)
-                .stroke(Stroke::new(1.0, CARD_BORDER))
-                .corner_radius(CornerRadius::same(10))
-                .min_size(Vec2::new(0.0, 34.0)),
-        );
-        let tip = format!(
-            "Parts are saved in\n{}\n{}\n\nClick to change where parts are saved.",
-            library.display(),
-            state
-        );
-        if response.on_hover_text(tip).clicked() {
-            self.view = View::Settings;
-        }
-    }
-
-    fn ui_status_bar(&mut self, ui: &mut egui::Ui) {
-        let busy = self.searching
-            || self.signing_in
-            || self
-                .rows
-                .iter()
-                .any(|row| matches!(row.state, RowState::Downloading));
-        ui.horizontal(|ui| {
-            ui.colored_label(if self.status_error { ERROR } else { SUCCESS }, "●");
-            ui.label(RichText::new(&self.status).color(if self.status_error {
-                ERROR
-            } else {
-                ui.visuals().text_color()
-            }));
-            if busy {
-                ui.spinner();
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let label = if self.log_open {
-                    "Hide activity log"
-                } else {
-                    "Activity log"
-                };
-                if ui.small_button(label).clicked() {
-                    self.log_open = !self.log_open;
-                }
-            });
-        });
-    }
-
-    /// A notice above the results when KiCad's library tables do not list the
-    /// library yet, with a one-click fix.
-    fn ui_registration_banner(&mut self, ui: &mut egui::Ui) {
-        let (message, can_register) = match &self.registration {
-            Some(Ok(status)) if !status.complete() => (
-                if self.register_in_kicad {
-                    "KiCad doesn't list this library yet. It is added automatically with your next download, or you can add it now."
-                        .to_string()
-                } else {
-                    "KiCad doesn't list this library yet, so imported parts won't appear in KiCad."
-                        .to_string()
-                },
-                true,
-            ),
-            Some(Err(error)) => (format!("{}.", error), false),
-            _ => return,
-        };
-        let mut register = false;
-        let mut settings_clicked = false;
-        CardFrame::new()
-            .fill(WARNING_BG)
-            .stroke(Stroke::new(1.0, WARNING))
-            .corner_radius(CornerRadius::same(10))
-            .inner_margin(egui::Margin::symmetric(12, 8))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal_wrapped(|ui| {
-                    ui.colored_label(WARNING, "●");
-                    ui.label(
-                        RichText::new(&message)
-                            .small()
-                            .color(ui.visuals().text_color()),
-                    );
-                    if can_register && ui.small_button("Register in KiCad").clicked() {
-                        register = true;
-                    }
-                    if ui.small_button("Open Settings").clicked() {
-                        settings_clicked = true;
-                    }
-                });
-            });
-        ui.add_space(8.0);
-        if register {
-            self.register_now();
-        }
-        if settings_clicked {
-            self.view = View::Settings;
-        }
-    }
-
     /// Recheck the KiCad library tables when the destination changed.
     fn refresh_registration(&mut self) {
         let settings = self.current_settings();
@@ -1058,660 +859,78 @@ impl LoaderApp {
         }
     }
 
-    fn ui_search_view(&mut self, ui: &mut egui::Ui) {
-        self.ui_registration_banner(ui);
-        CardFrame::new()
-            .fill(CARD)
-            .stroke(Stroke::new(1.0, CARD_BORDER))
-            .corner_radius(CornerRadius::same(14))
-            .inner_margin(egui::Margin::symmetric(18, 14))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    let width = (ui.available_width() - 120.0).max(220.0);
-                    let field = ui.add_sized(
-                        Vec2::new(width, 40.0),
-                        egui::TextEdit::singleline(&mut self.query).hint_text(
-                            "Search part numbers, for example STM32F4, NE555DR or LM358",
-                        ),
-                    );
-                    // A single-line TextEdit gives up focus when Enter is pressed,
-                    // so has_focus() is already false by the time it is checked.
-                    if field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
-                        self.start_search();
-                    }
-                    if ui
-                        .add_enabled(!self.searching, primary_button("Search"))
-                        .clicked()
-                    {
-                        self.start_search();
-                    }
-                });
-
-                ui.add_space(8.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("Manufacturer:").color(ui.visuals().weak_text_color()));
-                    self.ui_manufacturer_picker(ui);
-                    ui.add_space(10.0);
-                    ui.label(RichText::new("Sort page by:").color(ui.visuals().weak_text_color()));
-                    egui::ComboBox::from_id_salt("sort")
-                        .selected_text(self.sort.label())
-                        .show_ui(ui, |ui| {
-                            for option in Sort::ALL {
-                                ui.selectable_value(&mut self.sort, option, option.label());
-                            }
-                        });
-                });
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Show:").color(ui.visuals().weak_text_color()));
-                    for option in [
-                        Filter::All,
-                        Filter::ECad,
-                        Filter::Models3d,
-                        Filter::Complete,
-                    ] {
-                        if ui
-                            .selectable_label(self.filter == option, option.label())
-                            .clicked()
-                        {
-                            self.filter = option;
-                        }
-                    }
-                    ui.add_space(10.0);
-                    ui.add_sized(
-                        Vec2::new(230.0, 30.0),
-                        egui::TextEdit::singleline(&mut self.text_filter)
-                            .hint_text("Filter this page by name, maker, package"),
-                    );
-                });
-
-                ui.add_space(8.0);
-                ui.separator();
-                ui.add_space(6.0);
-                self.ui_results(ui);
-            });
+    /// Switch screens.
+    fn go(&mut self, view: View) {
+        if view == View::Library {
+            self.refresh_library();
+        }
+        self.view = view;
     }
 
-    /// The site's "Filter by Manufacturer" list. Picking one reloads page 1.
-    fn ui_manufacturer_picker(&mut self, ui: &mut egui::Ui) {
-        let shown = if self.manufacturer.is_empty() {
-            "All manufacturers".to_string()
-        } else {
-            self.manufacturer.clone()
+    fn handle_shortcuts(&mut self, ctx: &Context) {
+        use egui::{Key, KeyboardShortcut, Modifiers};
+        let command = Modifiers::COMMAND;
+        let pressed = |modifiers: Modifiers, key: Key| {
+            ctx.input_mut(|input| input.consume_shortcut(&KeyboardShortcut::new(modifiers, key)))
         };
-        let mut chosen: Option<String> = None;
-        ui.add_enabled_ui(!self.searching && !self.last_term.is_empty(), |ui| {
-            egui::ComboBox::from_id_salt("manufacturer")
-                .width(260.0)
-                // The popup holds a text box; the default closes on any click inside.
-                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                .selected_text(shown)
-                .show_ui(ui, |ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.manufacturer_filter)
-                            .hint_text("Type to filter"),
-                    );
-                    let needle = self.manufacturer_filter.trim().to_ascii_lowercase();
-                    egui::ScrollArea::vertical()
-                        .max_height(280.0)
-                        .show(ui, |ui| {
-                            if needle.is_empty()
-                                && ui
-                                    .selectable_label(
-                                        self.manufacturer.is_empty(),
-                                        "All manufacturers",
-                                    )
-                                    .clicked()
-                            {
-                                chosen = Some(String::new());
-                                ui.close();
-                            }
-                            for name in &self.manufacturers {
-                                if !needle.is_empty()
-                                    && !name.to_ascii_lowercase().contains(&needle)
-                                {
-                                    continue;
-                                }
-                                if ui
-                                    .selectable_label(*name == self.manufacturer, name)
-                                    .clicked()
-                                {
-                                    chosen = Some(name.clone());
-                                    ui.close();
-                                }
-                            }
-                        });
-                });
-        });
-        if let Some(name) = chosen {
-            self.manufacturer = name;
-            self.load_page(1);
+
+        if pressed(command, Key::K) {
+            self.go(View::Search);
+            self.focus_search = true;
         }
-    }
-
-    /// Total, current page and First/Prev/Next/Last controls.
-    fn ui_pager(&mut self, ui: &mut egui::Ui) {
-        let mut go_to: Option<usize> = None;
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(format!("{} results", format_count(self.total)))
-                    .strong()
-                    .color(ui.visuals().text_color()),
-            );
-            if self.pages > 1 {
-                ui.label(
-                    RichText::new(format!("page {} of {}", self.page, self.pages))
-                        .color(ui.visuals().weak_text_color()),
-                );
-                ui.add_space(8.0);
-                let idle = !self.searching;
-                if ui
-                    .add_enabled(idle && self.page > 1, egui::Button::new("<< First"))
-                    .clicked()
-                {
-                    go_to = Some(1);
-                }
-                if ui
-                    .add_enabled(idle && self.page > 1, egui::Button::new("< Prev"))
-                    .clicked()
-                {
-                    go_to = Some(self.page - 1);
-                }
-                if ui
-                    .add_enabled(idle && self.page < self.pages, egui::Button::new("Next >"))
-                    .clicked()
-                {
-                    go_to = Some(self.page + 1);
-                }
-                if ui
-                    .add_enabled(idle && self.page < self.pages, egui::Button::new("Last >>"))
-                    .clicked()
-                {
-                    go_to = Some(self.pages);
-                }
-            }
-        });
-        if self.total > self.pages * SEARCH_PAGE_SIZE {
-            ui.label(
-                RichText::new(format!(
-                    "The website serves only the first {} matches; pick a manufacturer or refine the search to narrow it.",
-                    format_count(self.pages * SEARCH_PAGE_SIZE)
-                ))
-                .small()
-                .color(ui.visuals().weak_text_color()),
-            );
+        if pressed(command, Key::Num1) {
+            self.go(View::Search);
         }
-        if let Some(page) = go_to {
-            self.load_page(page);
+        if pressed(command, Key::Num2) {
+            self.go(View::Library);
         }
-    }
-
-    fn ui_results(&mut self, ui: &mut egui::Ui) {
-        if self.rows.is_empty() {
-            let (title, hint) = if self.last_term.is_empty() {
-                (
-                    "No results yet".to_string(),
-                    "Type a part number above and press Search.".to_string(),
-                )
-            } else if self.searching {
-                ("Searching...".to_string(), String::new())
-            } else {
-                (
-                    format!("No parts found for {}", self.last_term),
-                    "Try a shorter search term or another manufacturer.".to_string(),
-                )
-            };
-            ui.vertical_centered(|ui| {
-                ui.add_space(60.0);
-                ui.label(
-                    RichText::new(title)
-                        .size(16.0)
-                        .strong()
-                        .color(ui.visuals().weak_text_color()),
-                );
-                ui.label(
-                    RichText::new(hint)
-                        .small()
-                        .color(ui.visuals().weak_text_color()),
-                );
-                ui.add_space(60.0);
-            });
-            return;
+        if pressed(command, Key::Num3) || pressed(command, Key::Comma) {
+            self.go(View::Settings);
         }
-
-        self.ui_pager(ui);
-        ui.add_space(6.0);
-
-        let needle = self.text_filter.trim().to_ascii_lowercase();
-        let mut visible: Vec<usize> = (0..self.rows.len())
-            .filter(|&index| {
-                let result = &self.rows[index].result;
-                if !self.filter.matches(result) {
-                    return false;
-                }
-                needle.is_empty()
-                    || format!(
-                        "{} {} {} {}",
-                        result.part_number, result.manufacturer, result.description, result.package
-                    )
-                    .to_ascii_lowercase()
-                    .contains(&needle)
-            })
-            .collect();
-        match self.sort {
-            Sort::Relevance => {}
-            Sort::PartNumber => visible
-                .sort_by_cached_key(|&i| self.rows[i].result.part_number.to_ascii_lowercase()),
-            Sort::Manufacturer => visible
-                .sort_by_cached_key(|&i| self.rows[i].result.manufacturer.to_ascii_lowercase()),
-            Sort::Package => {
-                visible.sort_by_cached_key(|&i| self.rows[i].result.package.to_ascii_lowercase())
-            }
-            Sort::ModelsFirst => visible.sort_by_key(|&i| {
-                let result = &self.rows[i].result;
-                std::cmp::Reverse(result.ecad_model as u8 + result.model3d as u8)
-            }),
+        if pressed(Modifiers::NONE, Key::F1) {
+            self.show_shortcuts = !self.show_shortcuts;
         }
-
-        ui.label(
-            RichText::new(format!(
-                "Showing {} of {} on this page",
-                visible.len(),
-                self.rows.len()
-            ))
-            .small()
-            .color(ui.visuals().weak_text_color()),
-        );
-        ui.add_space(4.0);
-
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                if visible.is_empty() {
-                    ui.label(
-                        RichText::new("No results match these filters.")
-                            .color(ui.visuals().weak_text_color()),
-                    );
-                }
-                for index in visible {
-                    self.ui_result_card(ui, index);
-                }
-            });
-    }
-
-    fn ui_result_card(&mut self, ui: &mut egui::Ui, index: usize) {
-        let part_number = self.rows[index].result.part_number.clone();
-        let manufacturer = self.rows[index].result.manufacturer.clone();
-        let description = self.rows[index].result.description.clone();
-        let package = self.rows[index].result.package.clone();
-        let uid = self.rows[index].result.uid.clone();
-        let ecad_model = self.rows[index].result.ecad_model;
-        let model3d = self.rows[index].result.model3d;
-        let has_picture = !self.rows[index].result.samac_id.is_empty() || ecad_model || model3d;
-        let status = match &self.rows[index].state {
-            RowState::Idle => String::new(),
-            RowState::Downloading => "Downloading...".to_string(),
-            RowState::Done(message) => message.clone(),
-            RowState::Failed(message) => message.clone(),
-        };
-        let is_downloading = matches!(self.rows[index].state, RowState::Downloading);
-        let can_download = ecad_model || model3d;
-        let (render, footprint) = match self.thumbs.get(&uid) {
-            Some(thumb) => (thumb.render.clone(), thumb.footprint.clone()),
-            None => (None, None),
-        };
-        let loading = has_picture && !self.thumbs.contains_key(&uid);
-        let mut open = false;
-
-        CardFrame::new()
-            .fill(FIELD)
-            .stroke(Stroke::new(1.0, CARD_BORDER))
-            .corner_radius(CornerRadius::same(12))
-            .inner_margin(egui::Margin::same(12))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    // Clicking a picture or the part number opens the detail view.
-                    if thumb_tile(ui, render.as_ref(), RENDER_TILE, loading, "3D model").clicked() {
-                        open = true;
-                    }
-                    if thumb_tile(ui, footprint.as_ref(), Color32::WHITE, loading, "Footprint")
-                        .clicked()
-                    {
-                        open = true;
-                    }
-                    ui.add_space(4.0);
-                    ui.vertical(|ui| {
-                        ui.horizontal(|ui| {
-                            let title = ui.add(
-                                egui::Label::new(
-                                    RichText::new(&part_number)
-                                        .size(16.0)
-                                        .strong()
-                                        .color(ui.visuals().text_color()),
-                                )
-                                .sense(egui::Sense::click()),
-                            );
-                            if title
-                                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                .clicked()
-                            {
-                                open = true;
-                            }
-                            if is_downloading {
-                                ui.spinner();
-                            }
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    let label = if can_download { "Download" } else { "No model" };
-                                    if ui
-                                        .add_enabled(
-                                            can_download && !is_downloading,
-                                            primary_button(label),
-                                        )
-                                        .clicked()
-                                    {
-                                        self.start_download(index);
-                                    }
-                                    if ui.add(secondary_button("Details")).clicked() {
-                                        open = true;
-                                    }
-                                },
-                            );
-                        });
-                        ui.label(
-                            RichText::new(&manufacturer)
-                                .small()
-                                .color(ui.visuals().weak_text_color()),
-                        );
-                        ui.add_space(2.0);
-                        ui.label(
-                            RichText::new(&description)
-                                .small()
-                                .color(ui.visuals().weak_text_color()),
-                        );
-                        ui.add_space(6.0);
-                        ui.horizontal_wrapped(|ui| {
-                            badge(ui, "Schematic symbol", ecad_model);
-                            badge(ui, "PCB footprint", ecad_model);
-                            badge(ui, "3D model", model3d);
-                        });
-                        ui.add_space(4.0);
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(format!("ID {}", uid))
-                                    .small()
-                                    .color(ui.visuals().weak_text_color()),
-                            );
-                            if !package.is_empty() {
-                                ui.label(
-                                    RichText::new(format!("·  {}", package))
-                                        .small()
-                                        .color(ui.visuals().weak_text_color()),
-                                );
-                            }
-                        });
-                        if !status.is_empty() {
-                            ui.add_space(4.0);
-                            let failed = matches!(self.rows[index].state, RowState::Failed(_));
-                            ui.label(RichText::new(&status).small().color(if failed {
-                                ERROR
-                            } else {
-                                SUCCESS
-                            }));
-                        }
-                    });
-                });
-            });
-        if open {
-            self.open_detail(index);
-        }
-        ui.add_space(8.0);
-    }
-
-    /// The click-through view: large footprint and 3D picture, then Download.
-    fn ui_detail_view(&mut self, ui: &mut egui::Ui) {
-        let Some(mut detail) = self.detail.take() else {
-            self.view = View::Search;
-            return;
-        };
-        let mut back = false;
-        let mut download = false;
-        let viewport_height = ui.available_height();
-
-        egui::ScrollArea::vertical()
-            .id_salt(("detail-scroll", detail.generation))
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                CardFrame::new()
-                    .fill(CARD)
-                    .stroke(Stroke::new(1.0, CARD_BORDER))
-                    .corner_radius(CornerRadius::same(16))
-                    .inner_margin(egui::Margin::symmetric(20, 16))
-                    .show(ui, |ui| {
-                        let weak = ui.visuals().weak_text_color();
-                        ui.horizontal(|ui| {
-                            if ui.add(secondary_button("←  Back to results")).clicked() {
-                                back = true;
-                            }
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    let downloading = matches!(detail.state, RowState::Downloading);
-                                    let can = detail.result.ecad_model || detail.result.model3d;
-                                    let label = if downloading {
-                                        "Downloading..."
-                                    } else if can {
-                                        "Download to KiCad"
-                                    } else {
-                                        "No model"
-                                    };
-                                    if ui
-                                        .add_enabled(
-                                            can && !downloading,
-                                            primary_button(label).min_size(Vec2::new(190.0, 36.0)),
-                                        )
-                                        .clicked()
-                                    {
-                                        download = true;
-                                    }
-                                    if downloading {
-                                        ui.spinner();
-                                    }
-                                },
-                            );
-                        });
-
-                        ui.add_space(8.0);
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(&detail.result.part_number)
-                                    .size(22.0)
-                                    .strong()
-                                    .color(ui.visuals().text_color()),
-                            );
-                            ui.label(RichText::new(&detail.result.manufacturer).color(weak));
-                        });
-                        if !detail.result.description.is_empty() {
-                            ui.label(RichText::new(&detail.result.description).small().color(weak));
-                        }
-                        ui.add_space(6.0);
-                        ui.horizontal_wrapped(|ui| {
-                            badge(ui, "Schematic symbol", detail.result.ecad_model);
-                            badge(ui, "PCB footprint", detail.result.ecad_model);
-                            badge(ui, "3D model", detail.result.model3d);
-                            if !detail.result.package.is_empty() {
-                                ui.label(
-                                    RichText::new(format!("·  {}", detail.result.package))
-                                        .small()
-                                        .color(weak),
-                                );
-                            }
-                        });
-                        ui.add_space(10.0);
-                        ui.separator();
-                        ui.add_space(10.0);
-
-                        // Leave room for the header block above and the caption below.
-                        let side = ((ui.available_width() - 24.0) / 2.0)
-                            .min(viewport_height - 410.0)
-                            .clamp(220.0, 430.0);
-                        ui.horizontal_top(|ui| {
-                            ui.vertical(|ui| {
-                                ui.set_max_width(side);
-                                ui.label(RichText::new("Footprint").strong().size(15.0));
-                                ui.add_space(4.0);
-                                match &detail.footprint {
-                                    Slot::Loading => placeholder_square(
-                                        ui,
-                                        side,
-                                        "Downloading the model archive to read the real footprint...",
-                                        true,
-                                        false,
-                                    ),
-                                    Slot::Failed(message) => {
-                                        placeholder_square(ui, side, message, false, true)
-                                    }
-                                    Slot::Ready(footprint) => {
-                                        preview::paint_footprint(ui, footprint, &mut detail.view, side);
-                                        ui.horizontal(|ui| {
-                                            if ui.small_button(" - ").clicked() {
-                                                detail.view.zoom_by(1.0 / 1.25);
-                                            }
-                                            if ui.small_button(" + ").clicked() {
-                                                detail.view.zoom_by(1.25);
-                                            }
-                                            if ui.small_button("Reset view").clicked() {
-                                                detail.view.reset();
-                                            }
-                                        });
-                                        ui.label(
-                                            RichText::new(
-                                                "Drag to pan, Ctrl+scroll to zoom, double-click to reset.",
-                                            )
-                                            .small()
-                                            .color(weak),
-                                        );
-                                    }
-                                }
-                            });
-                            ui.add_space(24.0);
-                            ui.vertical(|ui| {
-                                ui.set_max_width(side);
-                                ui.label(RichText::new("3D model").strong().size(15.0));
-                                ui.add_space(4.0);
-                                match &detail.render {
-                                    Slot::Loading => placeholder_square(
-                                        ui,
-                                        side,
-                                        "Loading the 3D picture...",
-                                        true,
-                                        false,
-                                    ),
-                                    Slot::Failed(message) => {
-                                        placeholder_square(ui, side, message, false, true)
-                                    }
-                                    Slot::Ready(texture) => {
-                                        let (rect, _) = ui.allocate_exact_size(
-                                            Vec2::splat(side),
-                                            egui::Sense::hover(),
-                                        );
-                                        ui.painter().rect_filled(
-                                            rect,
-                                            CornerRadius::same(10),
-                                            RENDER_TILE,
-                                        );
-                                        let fit = side / texture.size_vec2().max_elem();
-                                        let drawn =
-                                            egui::Rect::from_center_size(rect.center(), texture.size_vec2() * fit);
-                                        ui.painter().image(
-                                            texture.id(),
-                                            drawn,
-                                            egui::Rect::from_min_max(
-                                                egui::pos2(0.0, 0.0),
-                                                egui::pos2(1.0, 1.0),
-                                            ),
-                                            Color32::WHITE,
-                                        );
-                                        ui.label(
-                                            RichText::new(
-                                                "Picture of the part's STEP model, rendered by componentsearchengine.com.",
-                                            )
-                                            .small()
-                                            .color(weak),
-                                        );
-                                    }
-                                }
-                            });
-                        });
-
-                        ui.add_space(12.0);
-                        ui.separator();
-                        ui.add_space(6.0);
-                        ui.horizontal_wrapped(|ui| {
-                            if let Slot::Ready(footprint) = &detail.footprint {
-                                ui.label(RichText::new(format!("Footprint {}", footprint.name)).color(weak));
-                                ui.label(RichText::new(format!("·  {} pads", footprint.pads.len())).color(weak));
-                            }
-                            if let Some(bytes) = detail.step_bytes {
-                                ui.label(
-                                    RichText::new(format!("·  STEP model {}", format_size(bytes)))
-                                        .color(weak),
-                                );
-                            }
-                        });
-                        match &detail.state {
-                            RowState::Idle => {}
-                            RowState::Downloading => {
-                                ui.label(RichText::new("Downloading...").small().color(weak));
-                            }
-                            RowState::Done(message) => {
-                                ui.label(RichText::new(message).small().color(SUCCESS));
-                            }
-                            RowState::Failed(message) => {
-                                ui.label(RichText::new(message).small().color(ERROR));
-                            }
-                        }
-                    });
-            });
-
-        self.detail = Some(detail);
-        if back {
-            self.close_detail();
-        } else if download {
+        if self.view == View::Detail && pressed(command, Key::Enter) {
             self.download_from_detail();
         }
+        if self.view == View::Search && !self.searching && self.pages > 1 {
+            if pressed(Modifiers::ALT, Key::ArrowLeft) && self.page > 1 {
+                self.load_page(self.page - 1);
+            }
+            if pressed(Modifiers::ALT, Key::ArrowRight) && self.page < self.pages {
+                self.load_page(self.page + 1);
+            }
+        }
+        if pressed(Modifiers::NONE, Key::Escape) {
+            if self.show_shortcuts {
+                self.show_shortcuts = false;
+            } else if self.view == View::Detail {
+                self.close_detail();
+            } else if self.view == View::Library && self.library_open.is_some() {
+                self.library_open = None;
+                self.library_preview = None;
+            }
+        }
     }
 
-    fn ui_activity(&mut self, ui: &mut egui::Ui) {
-        egui::ScrollArea::vertical()
-            .max_height(180.0)
-            .stick_to_bottom(true)
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                for line in &self.logs {
-                    let lower = line.to_ascii_lowercase();
-                    let is_error = lower.contains("fail") || lower.contains("error");
-                    ui.label(
-                        RichText::new(line)
-                            .monospace()
-                            .size(12.0)
-                            .color(if is_error {
-                                ERROR
-                            } else {
-                                ui.visuals().text_color()
-                            }),
-                    );
-                }
-            });
+    /// Part number of a result row or of the open detail, for messages.
+    fn part_label(&self, uid: &str) -> String {
+        self.rows
+            .iter()
+            .find(|row| row.result.uid == uid)
+            .map(|row| row.result.part_number.clone())
+            .or_else(|| {
+                self.detail
+                    .as_ref()
+                    .filter(|detail| detail.result.uid == uid)
+                    .map(|detail| detail.result.part_number.clone())
+            })
+            .unwrap_or_else(|| uid.to_string())
     }
 }
 
 impl eframe::App for LoaderApp {
     fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
-        if self.view == View::Detail && ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
-            self.close_detail();
-        }
         while let Ok(event) = self.event_rx.try_recv() {
             match event {
                 UiEvent::SearchDone { generation, result } => {
@@ -1738,6 +957,8 @@ impl eframe::App for LoaderApp {
                                     state: RowState::Idle,
                                 })
                                 .collect();
+                            self.search_error = None;
+                            self.results_at = ctx.input(|input| input.time);
                             self.thumbs.clear();
                             self.load_thumbnails();
                             self.set_status(
@@ -1749,7 +970,11 @@ impl eframe::App for LoaderApp {
                                 false,
                             );
                         }
-                        Err(error) => self.set_status(format!("Search failed: {}", error), true),
+                        Err(error) => {
+                            self.set_status(format!("Search failed: {}", error), true);
+                            self.rows.clear();
+                            self.search_error = Some(error);
+                        }
                     }
                 }
                 UiEvent::Thumb {
@@ -1809,24 +1034,59 @@ impl eframe::App for LoaderApp {
                 }
                 UiEvent::DownloadDone { uid, result } => {
                     let state = match &result {
-                        Ok(message) => RowState::Done(message.clone()),
+                        Ok(_) => RowState::Done,
                         Err(error) => RowState::Failed(error.clone()),
                     };
+                    let label = self.part_label(&uid);
                     if let Some(row) = self.rows.iter_mut().find(|row| row.result.uid == uid) {
                         row.state = state.clone();
                     }
                     if let Some(detail) = self.detail.as_mut().filter(|d| d.result.uid == uid) {
                         detail.state = state;
                     }
+                    let library_dir = self.current_settings().library_dir();
                     match result {
                         Ok(_) if self.no_import => {
-                            self.set_status("Downloaded (import skipped).", false)
+                            self.set_status("Downloaded (import skipped).", false);
+                            self.toasts.push(
+                                ctx,
+                                ToastKind::Info,
+                                format!("{} downloaded", label),
+                                "The ZIP was saved. Import is switched off in Settings.",
+                                None,
+                            );
                         }
-                        Ok(_) => self.set_status("Downloaded and imported into KiCad.", false),
-                        Err(error) => self.set_status(format!("Download failed: {}", error), true),
+                        Ok(_) => {
+                            self.set_status("Downloaded and imported into KiCad.", false);
+                            self.toasts.push(
+                                ctx,
+                                ToastKind::Success,
+                                format!("{} imported", label),
+                                format!(
+                                    "Symbol, footprint and 3D model are in {}.",
+                                    kicad::LIBRARY_NAME
+                                ),
+                                Some((
+                                    "Open library folder".to_string(),
+                                    ToastAction::OpenFolder(library_dir),
+                                )),
+                            );
+                        }
+                        Err(error) => {
+                            self.set_status(format!("Download failed: {}", error), true);
+                            self.toasts.push(
+                                ctx,
+                                ToastKind::Error,
+                                format!("{} was not imported", label),
+                                error,
+                                Some(("Show log".to_string(), ToastAction::ShowLog)),
+                            );
+                        }
                     }
-                    // An import may have registered the library in KiCad's tables.
+                    // An import may have registered the library in KiCad's tables
+                    // and has added a part to the library folder.
                     self.registration_key.clear();
+                    self.refresh_library();
                 }
                 UiEvent::SignInDone { result } => {
                     self.signing_in = false;
@@ -1859,39 +1119,107 @@ impl eframe::App for LoaderApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.refresh_registration();
-        let background = if self.dark_mode { BG } else { LIGHT_BG };
-        let frame = CardFrame::new()
-            .fill(background)
-            .inner_margin(egui::Margin::symmetric(12, 6));
+        if self.current_settings().library_dir() != self.library_dir_seen {
+            self.refresh_library();
+        }
+        let ctx = ui.ctx().clone();
+        self.handle_shortcuts(&ctx);
+
+        let pal = p();
+        let full = ui.max_rect();
+        ui.painter().rect_filled(full, 0.0, pal.bg);
+        widgets::paint_glow(ui.painter(), full);
+        let side = egui::Margin::symmetric(16, 0);
+        let clear = egui::Frame::new().inner_margin(side);
+        let solid = egui::Frame::new().fill(pal.bg).inner_margin(side);
 
         // Panels stack inwards: the status bar is outermost.
         egui::Panel::bottom("status-bar")
-            .frame(frame)
-            .show(ui, |ui| self.ui_status_bar(ui));
+            .frame(solid)
+            .show(ui, |ui| {
+                centered(ui, MAX_CONTENT_WIDTH, |ui| self.ui_status_bar(ui))
+            });
         if self.view == View::Settings {
             egui::Panel::bottom("settings-save")
-                .frame(frame)
-                .show(ui, |ui| self.ui_settings_save_bar(ui));
+                .frame(egui::Frame::new().fill(pal.surface).inner_margin(side))
+                .show(ui, |ui| {
+                    centered(ui, MAX_CONTENT_WIDTH, |ui| self.ui_settings_save_bar(ui))
+                });
         }
         if self.log_open {
             egui::Panel::bottom("activity-log")
-                .frame(frame)
+                .frame(
+                    egui::Frame::new()
+                        .fill(pal.surface)
+                        .inner_margin(egui::Margin::same(12)),
+                )
                 .resizable(true)
                 .default_size(170.0)
                 .min_size(80.0)
                 .show(ui, |ui| self.ui_activity(ui));
         }
-        egui::Panel::top("top-bar")
-            .frame(frame)
-            .show(ui, |ui| self.ui_top_bar(ui));
+        egui::Panel::top("top-bar").frame(clear).show(ui, |ui| {
+            centered(ui, MAX_CONTENT_WIDTH, |ui| self.ui_top_bar(ui))
+        });
         egui::CentralPanel::default()
-            .frame(frame)
-            .show(ui, |ui| match self.view {
-                View::Search => self.ui_search_view(ui),
-                View::Detail => self.ui_detail_view(ui),
-                View::Settings => self.ui_settings_view(ui),
+            .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(16, 14)))
+            .show(ui, |ui| {
+                centered(ui, MAX_CONTENT_WIDTH, |ui| {
+                    // Each screen fades and rises into place when it opens.
+                    let now = ui.input(|input| input.time);
+                    if self.shown_view != self.view {
+                        self.shown_view = self.view;
+                        self.view_since = now;
+                    }
+                    let age = now - self.view_since;
+                    let opacity = widgets::fade_in(age, 0.22);
+                    if age < 0.25 {
+                        ui.ctx().request_repaint();
+                    }
+                    ui.set_opacity(opacity);
+                    ui.add_space((1.0 - opacity) * 10.0);
+                    match self.view {
+                        View::Search => self.ui_search_view(ui),
+                        View::Detail => self.ui_detail_view(ui),
+                        View::Library => self.ui_library_view(ui),
+                        View::Settings => self.ui_settings_view(ui),
+                    }
+                });
             });
+
+        self.ui_shortcuts_window(&ctx);
+        if let Some(action) = self.toasts.show(&ctx) {
+            match action {
+                ToastAction::OpenFolder(path) => open_folder(&path),
+                ToastAction::ShowLog => self.log_open = true,
+            }
+        }
     }
+}
+
+/// Lay `add` out in a column at most `max_width` wide, centered.
+fn centered<R>(ui: &mut egui::Ui, max_width: f32, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let available = ui.available_rect_before_wrap();
+    let width = available.width().min(max_width);
+    let rect = egui::Rect::from_min_max(
+        egui::pos2(available.center().x - width / 2.0, available.min.y),
+        egui::pos2(available.center().x + width / 2.0, available.max.y),
+    );
+    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), add)
+        .inner
+}
+
+/// Open a folder in the system file manager, creating it first.
+fn open_folder(path: &Path) {
+    let _ = std::fs::create_dir_all(path);
+    let program = if cfg!(windows) {
+        "explorer"
+    } else if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    let _ = std::process::Command::new(program).arg(path).spawn();
 }
 
 /// `path` shortened from the left to at most `max` characters.
@@ -1905,232 +1233,11 @@ fn short_path(path: &Path, max: usize) -> String {
     format!("…{}", tail)
 }
 
-fn section(ui: &mut egui::Ui, title: &str, subtitle: &str, contents: impl FnOnce(&mut egui::Ui)) {
-    CardFrame::new()
-        .fill(CARD)
-        .stroke(Stroke::new(1.0, CARD_BORDER))
-        .corner_radius(CornerRadius::same(14))
-        .inner_margin(egui::Margin::symmetric(18, 14))
-        .show(ui, |ui| {
-            ui.label(
-                RichText::new(title)
-                    .size(17.0)
-                    .strong()
-                    .color(ui.visuals().text_color()),
-            );
-            ui.label(
-                RichText::new(subtitle)
-                    .size(12.0)
-                    .color(ui.visuals().weak_text_color()),
-            );
-            ui.add_space(8.0);
-            ui.separator();
-            ui.add_space(10.0);
-            contents(ui);
-        });
-}
-
-fn badge(ui: &mut egui::Ui, label: &str, available: bool) {
-    let fill = if available { ACCENT_DARK } else { SECONDARY };
-    let color = if available { WHITE } else { MUTED };
-    let prefix = if available { "✓" } else { "–" };
-    CardFrame::new()
-        .fill(fill)
-        .corner_radius(CornerRadius::same(6))
-        .inner_margin(egui::Margin::symmetric(8, 3))
-        .show(ui, |ui| {
-            ui.label(
-                RichText::new(format!("{} {}", prefix, label))
-                    .small()
-                    .color(color),
-            );
-        });
-}
-
-fn nav_button(label: &str, active: bool) -> egui::Button<'static> {
-    let fill = if active { ACCENT } else { SECONDARY };
-    let color = if active { ON_ACCENT } else { TEXT };
-    egui::Button::new(RichText::new(label).strong().color(color))
-        .fill(fill)
-        .stroke(Stroke::new(
-            1.0,
-            if active { ACCENT_HOVER } else { CARD_BORDER },
-        ))
-        .corner_radius(CornerRadius::same(10))
-        .min_size(Vec2::new(96.0, 34.0))
-}
-
-fn primary_button(label: &str) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(label).strong().color(ON_ACCENT))
-        .fill(ACCENT)
-        .stroke(Stroke::new(1.0, ACCENT_HOVER))
-        .corner_radius(CornerRadius::same(10))
-        .min_size(Vec2::new(110.0, 36.0))
-}
-
-fn secondary_button(label: &str) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(label).strong().color(TEXT))
-        .fill(SECONDARY)
-        .stroke(Stroke::new(1.0, CARD_BORDER))
-        .corner_radius(CornerRadius::same(10))
-        .min_size(Vec2::new(100.0, 36.0))
-}
-
-/// A square preview tile in a result card; clicking it opens the detail view.
-fn thumb_tile(
-    ui: &mut egui::Ui,
-    texture: Option<&egui::TextureHandle>,
-    background: Color32,
-    loading: bool,
-    label: &str,
-) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(THUMB), egui::Sense::click());
-    let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, CornerRadius::same(8), background);
-    match texture {
-        Some(texture) => {
-            let fit = (THUMB - 8.0) / texture.size_vec2().max_elem();
-            let drawn = egui::Rect::from_center_size(rect.center(), texture.size_vec2() * fit);
-            painter.image(
-                texture.id(),
-                drawn,
-                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                Color32::WHITE,
-            );
-        }
-        None => {
-            painter.text(
-                rect.center(),
-                egui::Align2::CENTER_CENTER,
-                if loading { "..." } else { "no preview" },
-                FontId::proportional(11.0),
-                Color32::from_gray(110),
-            );
-        }
-    }
-    response
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(format!("{} - click for details", label))
-}
-
-/// A square placeholder with a message, shown while a preview loads or when
-/// it is not available.
-fn placeholder_square(ui: &mut egui::Ui, side: f32, message: &str, busy: bool, error: bool) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::splat(side), egui::Sense::hover());
-    ui.painter()
-        .rect_filled(rect, CornerRadius::same(10), FIELD);
-    ui.scope_builder(egui::UiBuilder::new().max_rect(rect.shrink(20.0)), |ui| {
-        ui.vertical_centered(|ui| {
-            ui.add_space(side / 2.0 - 40.0);
-            if busy {
-                ui.spinner();
-            }
-            ui.label(RichText::new(message).color(if error { ERROR } else { MUTED }));
-        });
-    });
-}
-
 fn format_size(bytes: u64) -> String {
     if bytes >= 1024 * 1024 {
         format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
     } else {
         format!("{} KB", bytes.div_ceil(1024))
-    }
-}
-
-fn apply_theme(ctx: &Context, dark: bool) {
-    ctx.all_styles_mut(|style| {
-        style.text_styles.insert(
-            TextStyle::Heading,
-            FontId::new(25.0, FontFamily::Proportional),
-        );
-        style
-            .text_styles
-            .insert(TextStyle::Body, FontId::new(14.0, FontFamily::Proportional));
-        style.text_styles.insert(
-            TextStyle::Button,
-            FontId::new(14.0, FontFamily::Proportional),
-        );
-        style.text_styles.insert(
-            TextStyle::Small,
-            FontId::new(12.0, FontFamily::Proportional),
-        );
-        style.text_styles.insert(
-            TextStyle::Monospace,
-            FontId::new(12.0, FontFamily::Monospace),
-        );
-        style.spacing.item_spacing = Vec2::new(10.0, 8.0);
-        style.spacing.button_padding = Vec2::new(12.0, 7.0);
-        style.spacing.interact_size = Vec2::new(90.0, 32.0);
-        style.visuals.window_corner_radius = CornerRadius::same(16);
-        style.visuals.menu_corner_radius = CornerRadius::same(10);
-        style.visuals.button_frame = true;
-        style.visuals.interact_cursor = Some(egui::CursorIcon::PointingHand);
-    });
-
-    let (bg, card, field, secondary, border, text, muted) = if dark {
-        (BG, CARD, FIELD, SECONDARY, CARD_BORDER, TEXT, MUTED)
-    } else {
-        (
-            LIGHT_BG,
-            LIGHT_CARD,
-            LIGHT_FIELD,
-            LIGHT_FIELD,
-            LIGHT_BORDER,
-            LIGHT_TEXT,
-            LIGHT_MUTED,
-        )
-    };
-
-    let mut visuals = if dark {
-        egui::Visuals::dark()
-    } else {
-        egui::Visuals::light()
-    };
-    visuals.dark_mode = dark;
-    visuals.override_text_color = Some(text);
-    visuals.panel_fill = bg;
-    visuals.window_fill = bg;
-    visuals.faint_bg_color = card;
-    visuals.extreme_bg_color = field;
-    visuals.text_edit_bg_color = Some(field);
-    visuals.code_bg_color = field;
-    visuals.hyperlink_color = ACCENT;
-    visuals.warn_fg_color = Color32::from_rgb(251, 191, 36);
-    visuals.error_fg_color = ERROR;
-    visuals.selection.bg_fill = ACCENT_DARK;
-    visuals.selection.stroke = Stroke::new(1.0, ACCENT);
-    visuals.widgets.noninteractive.bg_fill = card;
-    visuals.widgets.noninteractive.weak_bg_fill = card;
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, border);
-    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, muted);
-    visuals.widgets.inactive = widget_visuals(secondary, secondary, border, text);
-    visuals.widgets.hovered = widget_visuals(SECONDARY_HOVER, SECONDARY_HOVER, ACCENT, text);
-    visuals.widgets.active = widget_visuals(ACCENT_DARK, ACCENT_DARK, ACCENT, WHITE);
-    visuals.widgets.open = visuals.widgets.hovered;
-
-    let theme = if dark {
-        egui::Theme::Dark
-    } else {
-        egui::Theme::Light
-    };
-    ctx.set_visuals_of(theme, visuals.clone());
-    ctx.set_visuals(visuals);
-}
-
-fn widget_visuals(
-    bg: Color32,
-    weak_bg: Color32,
-    border: Color32,
-    foreground: Color32,
-) -> egui::style::WidgetVisuals {
-    egui::style::WidgetVisuals {
-        bg_fill: bg,
-        weak_bg_fill: weak_bg,
-        bg_stroke: Stroke::new(1.0, border),
-        corner_radius: CornerRadius::same(10),
-        fg_stroke: Stroke::new(1.0, foreground),
-        expansion: 0.0,
     }
 }
 

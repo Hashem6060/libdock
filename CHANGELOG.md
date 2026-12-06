@@ -8,12 +8,27 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Redesigned interface: Inter typeface and an icon set, animated buttons, tabs
+  and chips, result cards that lift on hover, loading skeletons and progress
+  rings, and screens that fade into place.
+- **Library** tab listing the parts already imported, with a footprint preview.
+  Search results show an "In library" marker for parts you have.
+- Grid view for search results next to the list view.
+- Notifications ("toasts") for imports, errors and settings, with actions such
+  as opening the library folder.
+- Welcome screen on first launch, a start screen with example searches, and
+  designed empty and error states with a Try again button.
+- Keyboard shortcuts (`Ctrl+K`, `Ctrl+1/2/3`, `Ctrl+,`, `Alt+←/→`, `Esc`,
+  `Ctrl+Enter`, `F1`) and a shortcut list.
+- The theme and the list/grid choice are saved with the settings.
 - Logo and application icon (window, taskbar and Windows executable).
 - Documentation wiki.
 
 ### Changed
 
 - GUI accent color is now amber, replacing the blue of the original design.
+- The light theme is now complete; before, only parts of the window followed it.
+- On macOS, "Open folder" uses `open` instead of `xdg-open`.
 
 ## 0.1.0 - 2026-12-06
 

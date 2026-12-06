@@ -3,6 +3,7 @@ mod epw;
 mod footprint;
 mod gui;
 mod kicad;
+mod library;
 mod merge;
 mod pipeline;
 mod preview;

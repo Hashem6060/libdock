@@ -23,22 +23,40 @@ Supplyframe or Siemens. Names are used only to describe what the tool works with
 > **Status: early (0.x).** It works, but it depends on an unofficial web
 > interface that can change without notice. See [Limitations](#limitations).
 
-![libdock window](assets/screenshot.png)
+<p align="center">
+  <img src="assets/screenshot.png" alt="libdock search results" width="100%">
+</p>
+
+<table>
+  <tr>
+    <td width="50%"><img src="assets/screenshot-detail.png" alt="Part details: footprint and 3D model"></td>
+    <td width="50%"><img src="assets/screenshot-library.png" alt="Your library with a footprint preview"></td>
+  </tr>
+  <tr>
+    <td colspan="2"><img src="assets/screenshot-light-grid.png" alt="Light theme with the grid view"></td>
+  </tr>
+</table>
 
 ## Features
 
 - **Search** with a manufacturer filter, 25 results per page, and the site's
-  model-availability badges (symbol / footprint / 3D).
+  model-availability badges (symbol / footprint / 3D). Results as a list or a
+  grid, with loading skeletons and animated paging.
 - **Preview** before downloading: the real footprint drawn from the part's own
   `.kicad_mod` (pads, silkscreen, fab, courtyard; pan and zoom) and the site's
   3D render.
 - **One-click import** into a global library shared by all projects, or into a
   library inside one KiCad project (3D paths use `${KIPRJMOD}`, so the project
-  stays portable).
+  stays portable). A notification confirms every import.
+- **Your library**: a tab listing what you have imported, with a footprint
+  preview of each part; search results mark parts you already have.
 - **Safe KiCad registration**: adds or updates only the single `Libdock_Parts`
   entry in `sym-lib-table` / `fp-lib-table`, after making a one-time
   `*.libdock.bak` backup. Existing parts are skipped unless you ask to
   overwrite them.
+- **Made for the keyboard**: `Ctrl+K` search, `Ctrl+1/2/3` tabs, `Alt+←/→`
+  paging, `Esc` back, `Ctrl+Enter` download, `F1` for the full list.
+- **Dark and light themes** that remember your choice.
 - **Three ways to use it**: GUI (egui), command line with JSON output, and a
   folder watcher that imports `LIB_*.zip` files you download in a browser.
 - Needs `curl` on `PATH` for website access (Windows 10/11 includes `curl.exe`).
@@ -146,3 +164,11 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Release notes are in
 
 GPL-3.0-or-later. See [LICENSE](LICENSE). The logo and icons in `assets/` are
 original to this project and covered by the same license.
+
+### Third-party
+
+- [Inter](https://github.com/rsms/inter) typeface, SIL Open Font License 1.1.
+- [Phosphor Icons](https://github.com/phosphor-icons/web), MIT License.
+
+Both are embedded as subsets; see `assets/fonts/README.md` and the license
+files next to the fonts.

@@ -15,6 +15,7 @@ exclude = [
     "/*.epw",
     "/assets/banner.png",
     "/assets/social-preview.png",
+    "/assets/screenshot*.png",
     "/assets/build_assets.py",
 ]
 
