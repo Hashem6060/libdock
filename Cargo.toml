@@ -19,7 +19,7 @@ exclude = [
 ]
 
 [dependencies]
-eframe = "0.37"
+eframe = "0.38"
 rfd = "0.15"
 png = "0.18"
 zip = { version = "2", default-features = false, features = ["deflate"] }
