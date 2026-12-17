@@ -59,19 +59,34 @@ Supplyframe or Siemens. Names are used only to describe what the tool works with
 - **Dark and light themes** that remember your choice.
 - **Three ways to use it**: GUI (egui), command line with JSON output, and a
   folder watcher that imports `LIB_*.zip` files you download in a browser.
-- Needs `curl` on `PATH` for website access (Windows 10/11 includes `curl.exe`).
+- Website access runs through an embedded browser: needs Microsoft Edge, Google
+  Chrome or Chromium installed (Windows 10/11 include Edge).
   Developed and tested on Windows; Linux and macOS are built and unit-tested in
   CI, but the GUI has not been run there yet. Bug reports welcome.
 
 ## Install
 
-From source (Rust 1.95 or newer):
+**Windows:** download `libdock-vX.Y.Z-setup.exe` from the
+[latest release](https://github.com/Hashem6060/libdock/releases/latest) and run
+it. It installs for your user only (no administrator rights), adds a Start menu
+entry and an uninstaller. A portable `.zip` with just `libdock.exe` is on the
+same page, as are builds for Linux and macOS.
+
+**From source** (Rust 1.95 or newer):
 
 ```sh
 cargo install --path .
 # or
 cargo build --release   # binary: target/release/libdock
 ```
+
+## Updates
+
+libdock looks for a newer release on GitHub each time the GUI starts (switch it
+off in **Settings → Updates**) and shows a notice at the top of the window. On
+Windows, **Update now** downloads the release, replaces `libdock.exe` and offers
+a restart. On other systems the notice links to the release page. From the
+command line: `libdock --check-update`, and `libdock --update` to install.
 
 ## Quick start
 

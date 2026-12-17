@@ -32,10 +32,12 @@ mod library_view;
 mod search_view;
 mod settings_view;
 mod theme;
+mod update_view;
 mod widgets;
 
 use library_view::LibraryPreview;
 use theme::p;
+use update_view::UpdateState;
 use widgets::{ToastAction, ToastKind, Toasts};
 
 /// Widest the content column grows to, in points.
@@ -184,6 +186,14 @@ enum UiEvent {
     SignInDone {
         result: Result<SignIn, String>,
     },
+    UpdateChecked {
+        manual: bool,
+        result: Result<Option<crate::update::Release>, String>,
+    },
+    UpdateInstalled {
+        release: crate::update::Release,
+        result: Result<(), String>,
+    },
 }
 
 /// The window icon, decoded from the embedded PNG.
@@ -252,12 +262,16 @@ struct LoaderApp {
     downloads_dir: String,
     register_in_kicad: bool,
     keep_zip: bool,
+    check_updates: bool,
     overwrite: bool,
     no_import: bool,
     email: String,
     password: String,
     account_note: Option<(String, bool)>,
     signing_in: bool,
+    update: UpdateState,
+    update_checking: bool,
+    update_note: Option<(String, bool)>,
     /// Whether KiCad's library tables list the library, for the current
     /// destination; refreshed when the destination changes.
     registration: Option<Result<kicad::Status, String>>,
@@ -328,12 +342,16 @@ impl LoaderApp {
             downloads_dir: String::new(),
             register_in_kicad: true,
             keep_zip: true,
+            check_updates: true,
             overwrite: false,
             no_import: false,
             email: String::new(),
             password: String::new(),
             account_note: None,
             signing_in: false,
+            update: UpdateState::Idle,
+            update_checking: false,
+            update_note: None,
             registration: None,
             registration_key: String::new(),
             saved_snapshot: String::new(),
@@ -386,6 +404,9 @@ impl LoaderApp {
         app.fill_form(&loaded);
         app.saved_snapshot = format!("{:?}", app.current_settings());
         app.refresh_library();
+        if app.check_updates {
+            app.start_update_check(false);
+        }
         app
     }
 
@@ -406,6 +427,7 @@ impl LoaderApp {
         settings.register_in_kicad = self.register_in_kicad;
         settings.downloads_dir = PathBuf::from(self.downloads_dir.trim());
         settings.keep_zip = self.keep_zip;
+        settings.check_updates = self.check_updates;
         settings.overwrite = self.overwrite;
         settings.dark_mode = self.dark_mode;
         settings.grid_view = self.grid_view;
@@ -429,6 +451,7 @@ impl LoaderApp {
         self.downloads_dir = text(&settings.downloads_dir);
         self.register_in_kicad = settings.register_in_kicad;
         self.keep_zip = settings.keep_zip;
+        self.check_updates = settings.check_updates;
         self.overwrite = settings.overwrite;
         self.dark_mode = settings.dark_mode;
         self.grid_view = settings.grid_view;
@@ -552,7 +575,7 @@ impl LoaderApp {
 
         let settings = self.current_settings();
         let no_import = self.no_import;
-        // Sign in first only when an account was entered; downloads work without.
+        // Sign in first when an account was entered; the site serves model downloads only to accounts.
         let account = (!settings.email.is_empty() && !self.password.is_empty())
             .then(|| (settings.email.clone(), self.password.clone()));
         let tx = self.event_tx.clone();
@@ -742,6 +765,9 @@ impl LoaderApp {
             let ctx = self.ctx.clone();
             let sink = self.log_sink.clone();
             let reference = result.reference();
+            let email = self.current_settings().email;
+            let account = (!email.is_empty() && !self.password.is_empty())
+                .then(|| (email, self.password.clone()));
             thread::spawn(move || {
                 watcher::push_log(
                     &sink,
@@ -764,6 +790,11 @@ impl LoaderApp {
                         return;
                     }
                 };
+                if let Some((email, password)) = &account {
+                    if let Err(error) = client.sign_in(email, password) {
+                        watcher::push_log(&sink, format!("Sign-in failed: {}", error));
+                    }
+                }
                 let outcome = client.fetch_model(&reference).map(|zip| {
                     let (footprint, step_bytes) = match zipio::preview_zip(&zip.bytes) {
                         Ok(archive) => (
@@ -930,6 +961,10 @@ impl LoaderApp {
 }
 
 impl eframe::App for LoaderApp {
+    fn on_exit(&mut self) {
+        crate::browser::shutdown();
+    }
+
     fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         while let Ok(event) = self.event_rx.try_recv() {
             match event {
@@ -1092,16 +1127,54 @@ impl eframe::App for LoaderApp {
                     self.signing_in = false;
                     self.account_note = Some(match result {
                         Ok(SignIn::SignedIn) => ("Signed in.".to_string(), false),
-                        Ok(SignIn::Unavailable(reason)) => (
-                            format!(
-                                "{}. Downloads work without signing in, so nothing is blocked.",
-                                reason
-                            ),
-                            false,
-                        ),
+                        Ok(SignIn::Unavailable(reason)) => {
+                            (format!("{}. Try again later.", reason), false)
+                        }
                         Err(error) => (error, true),
                     });
                 }
+                UiEvent::UpdateChecked { manual, result } => {
+                    self.update_checking = false;
+                    match result {
+                        Ok(Some(release)) => {
+                            self.add_log(format!("libdock {} is available.", release.version));
+                            self.update_note =
+                                Some((format!("libdock {} is available.", release.version), false));
+                            if matches!(self.update, UpdateState::Idle) {
+                                self.update = UpdateState::Available(release);
+                            }
+                        }
+                        Ok(None) => {
+                            self.update_note = Some((
+                                format!("libdock {} is up to date.", crate::update::CURRENT),
+                                false,
+                            ));
+                        }
+                        Err(error) => {
+                            self.add_log(format!("Update check failed: {}", error));
+                            if manual {
+                                self.update_note = Some((error, true));
+                            }
+                        }
+                    }
+                }
+                UiEvent::UpdateInstalled { release, result } => match result {
+                    Ok(()) => {
+                        self.add_log(format!("Updated to libdock {}.", release.version));
+                        self.update = UpdateState::Installed(release.version);
+                    }
+                    Err(error) => {
+                        self.add_log(format!("Update failed: {}", error));
+                        self.update = UpdateState::Available(release);
+                        self.toasts.push(
+                            ctx,
+                            ToastKind::Error,
+                            "The update did not install",
+                            error,
+                            Some(("Show log".to_string(), ToastAction::ShowLog)),
+                        );
+                    }
+                },
             }
             ctx.request_repaint();
         }
@@ -1161,6 +1234,13 @@ impl eframe::App for LoaderApp {
         egui::Panel::top("top-bar").frame(clear).show(ui, |ui| {
             centered(ui, MAX_CONTENT_WIDTH, |ui| self.ui_top_bar(ui))
         });
+        if !matches!(self.update, UpdateState::Idle) {
+            egui::Panel::top("update-banner")
+                .frame(egui::Frame::new().inner_margin(side))
+                .show(ui, |ui| {
+                    centered(ui, MAX_CONTENT_WIDTH, |ui| self.ui_update_banner(ui))
+                });
+        }
         egui::CentralPanel::default()
             .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(16, 14)))
             .show(ui, |ui| {

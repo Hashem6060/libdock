@@ -22,6 +22,8 @@ impl LoaderApp {
                 ui.add_space(14.0);
                 self.section_account(ui);
                 ui.add_space(14.0);
+                self.section_updates(ui);
+                ui.add_space(14.0);
                 self.section_appearance(ui);
                 ui.add_space(14.0);
             });
@@ -255,8 +257,8 @@ impl LoaderApp {
         section(
             ui,
             icon::PACKAGE,
-            "Component Search Engine account (optional)",
-            "Searching and downloading work without an account. Enter one only if the site starts requiring it.",
+            "Component Search Engine account",
+            "Searching works without an account, but the site now serves model downloads only to signed-in accounts. Enter your free account here.",
             |ui| {
                 ui.horizontal(|ui| {
                     field_label(ui, "Email", 36.0);
@@ -298,7 +300,7 @@ impl LoaderApp {
                 });
                 ui.add_space(4.0);
                 ui.label(small_muted(
-                    "The email is saved with your settings. The password is never written to disk: it stays in memory until you close the program. When an account is entered it is used to sign in before each download; if the site's sign-in is offline the download continues without it.",
+                    "The email is saved with your settings. The password is never written to disk: it stays in memory until you close the program. When an account is entered it is used to sign in before each download.",
                 ));
             },
         );

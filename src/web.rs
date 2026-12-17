@@ -1,20 +1,18 @@
 //! Programmatic access to the Component Search Engine website.
 //!
-//! Search and model download both work without an account: the site only needs
-//! the cookies its first response sets plus a `Referer` header. Optional
-//! overrides: `LIBDOCK_BASE_URL`, `LIBDOCK_MAX_DOWNLOAD_MB`.
+//! Search and model download both work without an account. All requests go
+//! through the embedded browser in [`crate::browser`], which passes the site's
+//! Cloudflare check. Optional overrides: `LIBDOCK_BASE_URL`,
+//! `LIBDOCK_MAX_DOWNLOAD_MB`, `LIBDOCK_BROWSER`.
 
-use std::cell::Cell;
 use std::env;
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::browser;
+
 const DEFAULT_BASE_URL: &str = "https://componentsearchengine.com";
-const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const ACCEPT_HTML: &str =
     "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8";
 const MAX_DOWNLOAD_MB: u64 = 256;
@@ -102,24 +100,12 @@ pub struct Download {
     pub part_url: String,
 }
 
-/// Stateful HTTP client backed by the platform `curl` executable.
-///
-/// The Component Search Engine site is protected by a WAF that fingerprints
-/// TLS/HTTP stacks. The Windows `curl.exe` shipped with the OS is accepted, so
-/// this client drives it with an explicit cookie jar instead of embedding a
-/// username or password in the executable.
+/// Client for the site. Every request is made by the shared embedded browser
+/// (see [`crate::browser`]): the site's Cloudflare check rejects plain HTTP
+/// clients, so the browser passes the check once and the requests then run
+/// from inside its page.
 pub struct Client {
     base_url: String,
-    session_ready: Cell<bool>,
-    work_dir: PathBuf,
-    cookie_file: PathBuf,
-    body_file: PathBuf,
-}
-
-impl Drop for Client {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.work_dir);
-    }
 }
 
 impl Client {
@@ -132,33 +118,7 @@ impl Client {
         if !(base_url.starts_with("https://") || base_url.starts_with("http://")) {
             return Err("LIBDOCK_BASE_URL must start with http:// or https://".to_string());
         }
-
-        let current = env::current_dir()
-            .map_err(|error| format!("cannot determine current directory: {}", error))?;
-        // Clients run on several threads at once, so the folder name needs a
-        // counter: the process ID and the time can repeat within a millisecond,
-        // and one client's cleanup would then delete another's folder.
-        static NEXT_CLIENT: AtomicUsize = AtomicUsize::new(0);
-        let unique = format!(
-            ".libdock-web-{}-{}",
-            std::process::id(),
-            NEXT_CLIENT.fetch_add(1, Ordering::Relaxed)
-        );
-        let work_dir = current.join(unique);
-        fs::create_dir_all(&work_dir)
-            .map_err(|error| format!("cannot create {}: {}", work_dir.display(), error))?;
-        let cookie_file = work_dir.join("cookies.txt");
-        let body_file = work_dir.join("response.bin");
-        fs::File::create(&cookie_file)
-            .map_err(|error| format!("cannot create {}: {}", cookie_file.display(), error))?;
-
-        Ok(Self {
-            base_url,
-            session_ready: Cell::new(false),
-            work_dir,
-            cookie_file,
-            body_file,
-        })
+        Ok(Self { base_url })
     }
 
     fn home_url(&self) -> String {
@@ -177,29 +137,11 @@ impl Client {
         }
     }
 
-    fn curl_executable() -> &'static str {
-        if cfg!(windows) {
-            "curl.exe"
-        } else {
-            "curl"
-        }
-    }
-
-    /// Low-level curl call. All requests share one cookie jar.
-    fn curl_request(
-        &self,
-        url: &str,
-        referer: Option<&str>,
-        accept: &str,
-    ) -> Result<(u16, Vec<u8>, String, String), String> {
-        self.run_curl(url, referer, accept, &[], None)
-    }
-
-    /// Run curl. `form` values are URL-encoded by curl and read from files named
-    /// in a curl config file, so they stay off the command line; `password`, if
-    /// given, is piped to curl's stdin as the `password` field, so it never
-    /// appears on a command line or on disk.
-    fn run_curl(
+    /// One request through the embedded browser. `form` values and `password`,
+    /// if given, are sent as a URL-encoded POST body; the password goes only
+    /// to the local browser process and is never written to disk or put on a
+    /// command line.
+    fn browser_request(
         &self,
         url: &str,
         referer: Option<&str>,
@@ -208,103 +150,26 @@ impl Client {
         password: Option<&str>,
     ) -> Result<(u16, Vec<u8>, String, String), String> {
         let url = self.resolve(url);
-        let cookie = self.cookie_file.to_string_lossy().into_owned();
-        let body = self.body_file.to_string_lossy().into_owned();
-        let mut command = Command::new(Self::curl_executable());
-        command
-            .args(["-sS", "-L", "--connect-timeout", "20", "--max-time", "120"])
-            .args([
-                "-b",
-                cookie.as_str(),
-                "-c",
-                cookie.as_str(),
-                "-o",
-                body.as_str(),
-            ])
-            .args(["-w", "%{http_code}\n%{content_type}\n%{url_effective}"])
-            .args(["-A", USER_AGENT])
-            .args(["-H", format!("Accept: {}", accept).as_str()])
-            .args(["-H", "Accept-Language: en-US,en;q=0.9"])
-            .args(["-H", "Upgrade-Insecure-Requests: 1"]);
-        if let Some(referer) = referer {
-            command.args(["-e", referer]);
+        let mut pairs: Vec<String> = form
+            .iter()
+            .map(|(key, value)| format!("{}={}", url_encode(key), url_encode(value)))
+            .collect();
+        if let Some(password) = password {
+            pairs.push(format!("password={}", url_encode(password)));
         }
-        if !form.is_empty() {
-            let config_path = self.work_dir.join("curl-config.txt");
-            let mut config = String::new();
-            for (index, (key, value)) in form.iter().enumerate() {
-                let value_path = self.work_dir.join(format!("form-{}", index));
-                fs::write(&value_path, value)
-                    .map_err(|error| format!("cannot prepare form data: {}", error))?;
-                config.push_str(&format!(
-                    "data-urlencode = \"{}@{}\"\n",
-                    key,
-                    value_path.to_string_lossy().replace('\\', "/")
-                ));
-            }
-            fs::write(&config_path, config)
-                .map_err(|error| format!("cannot prepare curl config: {}", error))?;
-            command.arg("--config").arg(&config_path);
-        }
-        if password.is_some() {
-            command.args(["--data-urlencode", "password@-"]);
-        }
-        command.arg(&url);
-
-        let _ = fs::File::create(&self.body_file);
-        let spawn_error = |error: std::io::Error| {
-            format!(
-                "cannot run {}: {} (curl must be installed and on PATH)",
-                Self::curl_executable(),
-                error
-            )
+        let request = browser::Request {
+            url: &url,
+            referer,
+            accept,
+            body: (!pairs.is_empty()).then(|| pairs.join("&")),
         };
-        let output = match password {
-            None => command.output().map_err(spawn_error)?,
-            Some(password) => {
-                command
-                    .stdin(Stdio::piped())
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped());
-                let mut child = command.spawn().map_err(spawn_error)?;
-                if let Some(mut stdin) = child.stdin.take() {
-                    stdin
-                        .write_all(password.as_bytes())
-                        .map_err(|error| format!("cannot send the password to curl: {}", error))?;
-                }
-                child.wait_with_output().map_err(spawn_error)?
-            }
-        };
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(format!("curl request to {} failed: {}", url, stderr.trim()));
-        }
-
-        let meta = String::from_utf8_lossy(&output.stdout);
-        let mut lines = meta.lines();
-        let status = lines
-            .next()
-            .unwrap_or("")
-            .trim()
-            .parse::<u16>()
-            .map_err(|_| format!("could not read HTTP status for {}", url))?;
-        let content_type = lines.next().unwrap_or("").trim().to_string();
-        let effective_url = lines.next().unwrap_or("").trim().to_string();
-        let body = fs::read(&self.body_file)
-            .map_err(|error| format!("cannot read response body: {}", error))?;
-        Ok((status, body, content_type, effective_url))
-    }
-
-    /// The site's WAF commonly answers the very first top-level navigation with
-    /// an HTTP 403 challenge page while still setting `__cf_bm`. Subsequent
-    /// requests with that cookie succeed, so the status of this one is ignored.
-    fn ensure_session(&self) -> Result<(), String> {
-        if self.session_ready.get() {
-            return Ok(());
-        }
-        let _ = self.curl_request(&self.home_url(), None, ACCEPT_HTML)?;
-        self.session_ready.set(true);
-        Ok(())
+        let response = browser::fetch(&self.home_url(), &request)?;
+        Ok((
+            response.status,
+            response.body,
+            response.content_type,
+            response.url,
+        ))
     }
 
     fn raw_get(
@@ -313,10 +178,10 @@ impl Client {
         referer: Option<&str>,
         accept: &str,
     ) -> Result<(u16, Vec<u8>, String, String), String> {
-        self.curl_request(url, referer, accept)
+        self.browser_request(url, referer, accept, &[], None)
     }
 
-    fn request_html(&self, url: &str, referer: Option<&str>) -> Result<String, String> {
+    fn get_html(&self, url: &str, referer: Option<&str>) -> Result<String, String> {
         let (status, body, _, _) = self.raw_get(url, referer, ACCEPT_HTML)?;
         if status >= 400 {
             return Err(format!(
@@ -328,16 +193,11 @@ impl Client {
         Ok(String::from_utf8_lossy(&body).into_owned())
     }
 
-    fn get_html(&self, url: &str, referer: Option<&str>) -> Result<String, String> {
-        self.ensure_session()?;
-        self.request_html(url, referer)
-    }
-
-    /// Sign in to a Component Search Engine account. Downloads do not need
-    /// one; this exists for the day the site starts requiring it. When the
-    /// site's sign-in page is offline (it shows a maintenance page) this
-    /// reports [`SignIn::Unavailable`] instead of failing, so the caller can
-    /// carry on anonymously.
+    /// Sign in to a Component Search Engine account. The site serves model
+    /// downloads only to signed-in sessions; the session lives in the shared
+    /// browser, so one sign-in covers every later request in this run. When
+    /// the site's sign-in page is offline (it shows a maintenance page) this
+    /// reports [`SignIn::Unavailable`] instead of failing.
     pub fn sign_in(&self, email: &str, password: &str) -> Result<SignIn, String> {
         let email = email.trim();
         if email.is_empty() || password.is_empty() {
@@ -361,7 +221,7 @@ impl Client {
             ("_csrf", csrf.as_str()),
             ("returnUrl", return_url.as_str()),
         ];
-        let (status, body, _, effective_url) = self.run_curl(
+        let (status, body, _, _) = self.browser_request(
             &signin_url,
             Some(&signin_url),
             ACCEPT_HTML,
@@ -371,14 +231,7 @@ impl Client {
         let body = String::from_utf8_lossy(&body);
         let looks_like_form =
             body.contains("id=\"signin-form\"") || body.contains("id='signin-form'");
-        // A successful sign-in redirects to `/`, which the WAF still answers
-        // with a 403 challenge page; that case is not a failed sign-in.
-        let challenge_page =
-            body.contains("Just a moment") || body.contains("challenges.cloudflare.com");
-        let landed_home = effective_url
-            .trim_end_matches('/')
-            .eq_ignore_ascii_case(home.trim_end_matches('/'));
-        if looks_like_form || (status >= 400 && !(challenge_page && landed_home)) {
+        if looks_like_form || status >= 400 {
             return Err("sign-in failed; check the email and password".to_string());
         }
         Ok(SignIn::SignedIn)
@@ -457,9 +310,9 @@ impl Client {
     /// Resolve a part, download its model ZIP into `downloads_dir`, and return
     /// the saved path for `pipeline::process_download`.
     ///
-    /// No account is needed: the endpoint behind the site's "Download Model"
-    /// button serves the ZIP to any session that carries the cookies set by
-    /// the site's first response and a `Referer`.
+    /// Needs a signed-in session (see [`Client::sign_in`]): without one the
+    /// site redirects the endpoint behind its "Download Model" button to its
+    /// registration page, which is reported as an error.
     pub fn download(&self, reference: &str, downloads_dir: &Path) -> Result<Download, String> {
         let model = self.fetch_model(reference)?;
         Self::save_model(&model, downloads_dir)
@@ -576,7 +429,6 @@ impl Client {
 
     /// Fetch a preview PNG from the site.
     pub fn fetch_image(&self, url: &str) -> Result<Vec<u8>, String> {
-        self.ensure_session()?;
         let home = self.home_url();
         let (status, bytes, _, _) =
             self.raw_get(url, Some(&home), "image/png,image/*;q=0.8,*/*;q=0.5")?;
@@ -594,9 +446,13 @@ impl Client {
     }
 
     fn get_binary(&self, url: &str, referer: Option<&str>) -> Result<(Vec<u8>, String), String> {
-        self.ensure_session()?;
         let accept = "application/zip,application/x-zip,application/octet-stream,*/*";
-        let (status, bytes, content_type, _) = self.raw_get(url, referer, accept)?;
+        let (status, bytes, content_type, final_url) = self.raw_get(url, referer, accept)?;
+        // Without a signed-in session the site redirects the download to its
+        // registration page.
+        if final_url.contains("/register") || final_url.contains("/signin") {
+            return Err("the site only serves model downloads to signed-in accounts; enter your email and password in Settings (or set LIBDOCK_EMAIL and LIBDOCK_PASSWORD) and try again".to_string());
+        }
         if status >= 400 {
             return Err(format!(
                 "download {} returned HTTP {}",

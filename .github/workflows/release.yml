@@ -20,6 +20,14 @@ jobs:
           - { os: macos-latest, target: aarch64-apple-darwin, ext: tar.gz }
     steps:
       - uses: actions/checkout@v4
+      - name: The tag matches the version in Cargo.toml
+        shell: bash
+        run: |
+          version=$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "Tag $GITHUB_REF_NAME does not match version $version in Cargo.toml (and Cargo.lock)."
+            exit 1
+          fi
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -45,6 +53,21 @@ jobs:
         with:
           name: ${{ matrix.target }}
           path: ${{ env.ASSET }}
+      - name: Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          $version = "${{ github.ref_name }}".TrimStart('v')
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q "/DMyAppVersion=$version" "/DSourceExe=..\target\${{ matrix.target }}\release\libdock.exe" installer\libdock.iss
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
+      - name: Upload the Windows installer
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer
+          path: installer/Output/*.exe
+          if-no-files-found: error
 
   publish:
     needs: build

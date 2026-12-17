@@ -26,6 +26,19 @@ cargo test
 Tests must not touch the network or the real KiCad configuration. Use the
 scratch-directory helpers already used in `src/config.rs` and `src/kicad.rs`.
 
+## Releasing
+
+1. Move the *Unreleased* entries in `CHANGELOG.md` under the new version.
+2. Set `version` in `Cargo.toml`, run `cargo build` so `Cargo.lock` follows, and
+   commit both.
+3. Tag the commit `vX.Y.Z` and push the tag. The *Release* workflow builds the
+   Windows installer and the `.zip` / `.tar.gz` archives and publishes them. It
+   fails if the tag and `Cargo.toml` disagree.
+
+Running copies of libdock find the new release by itself: the update check reads
+the *latest* GitHub release, and the Windows self-update downloads the asset
+ending in `x86_64-pc-windows-msvc.zip`, so keep that archive name.
+
 ## Pull requests
 
 - One topic per PR; explain the user-visible effect.

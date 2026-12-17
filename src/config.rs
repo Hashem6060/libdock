@@ -55,6 +55,8 @@ pub struct Settings {
     pub dark_mode: bool,
     /// Show search results as a grid of cards instead of a list.
     pub grid_view: bool,
+    /// Look for a newer release on GitHub when the GUI starts.
+    pub check_updates: bool,
 }
 
 impl Default for Settings {
@@ -75,6 +77,7 @@ impl Default for Settings {
             overwrite: false,
             dark_mode: true,
             grid_view: false,
+            check_updates: true,
         }
     }
 }
@@ -234,6 +237,9 @@ impl Settings {
             if let Some(v) = xml_value(&xml, "ResultsView") {
                 settings.grid_view = v.trim().eq_ignore_ascii_case("grid");
             }
+            if let Some(v) = xml_value(&xml, "CheckUpdates") {
+                settings.check_updates = v.trim() != "0";
+            }
         }
 
         settings
@@ -266,7 +272,7 @@ impl Settings {
 
         let main = format!(
             "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n\
-             <Settings>\n  <DownloadsFolder>{}</DownloadsFolder>\n  <YourEcadTool>{}</YourEcadTool>\n  <AutoStart>False</AutoStart>\n  <userID>{}</userID>\n  <emailAddress>{}</emailAddress>\n  <KeepZip>{}</KeepZip>\n  <Theme>{}</Theme>\n  <ResultsView>{}</ResultsView>\n</Settings>\n",
+             <Settings>\n  <DownloadsFolder>{}</DownloadsFolder>\n  <YourEcadTool>{}</YourEcadTool>\n  <AutoStart>False</AutoStart>\n  <userID>{}</userID>\n  <emailAddress>{}</emailAddress>\n  <KeepZip>{}</KeepZip>\n  <Theme>{}</Theme>\n  <ResultsView>{}</ResultsView>\n  <CheckUpdates>{}</CheckUpdates>\n</Settings>\n",
             xml_escape(&self.downloads_dir.to_string_lossy()),
             xml_escape(&self.ecad_tool),
             xml_escape(&self.user_id),
@@ -274,6 +280,7 @@ impl Settings {
             if self.keep_zip { "1" } else { "0" },
             if self.dark_mode { "Dark" } else { "Light" },
             if self.grid_view { "Grid" } else { "List" },
+            if self.check_updates { "1" } else { "0" },
         );
         fs::write(config_dir.join("settings.xml"), main)?;
         Ok(())
@@ -368,6 +375,7 @@ mod tests {
             kicad_config_dir: Some(dir.join("kicad").join("10.0")),
             dark_mode: false,
             grid_view: true,
+            check_updates: false,
             ..Settings::default()
         };
         settings.save(&dir).unwrap();
@@ -382,6 +390,7 @@ mod tests {
         assert!(!loaded.register_in_kicad);
         assert!(!loaded.keep_zip);
         assert!(!loaded.dark_mode);
+        assert!(!loaded.check_updates);
         assert!(loaded.grid_view);
         assert_eq!(loaded.kicad_config_dir, settings.kicad_config_dir);
         // The legacy <Directory> element still names the effective library.

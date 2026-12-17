@@ -24,11 +24,26 @@ All notable changes to this project are documented here. The format follows
 - Logo and application icon (window, taskbar and Windows executable).
 - Documentation wiki.
 
+- Windows installer (`libdock-vX.Y.Z-setup.exe`, per-user, no administrator
+  rights) published with each release.
+- Update notice: libdock checks GitHub for a newer release when the GUI starts
+  (switchable in Settings → Updates) and shows a banner. On Windows **Update
+  now** installs it and **Restart now** starts the new version. Also
+  `--check-update` and `--update` on the command line.
+
 ### Changed
 
 - GUI accent color is now amber, replacing the blue of the original design.
 - The light theme is now complete; before, only parts of the window followed it.
 - On macOS, "Open folder" uses `open` instead of `xdg-open`.
+- Website access now runs through an embedded browser (Microsoft Edge, Google
+  Chrome or Chromium, or the one named in `LIBDOCK_BROWSER`) instead of `curl`.
+  The site's Cloudflare check rejected every `curl` request with HTTP 403. The
+  browser passes the check; if it needs a person, its window opens until the
+  check is done.
+- Model downloads need a signed-in account, as the site now requires. The
+  email and password from Settings (or `LIBDOCK_EMAIL` / `LIBDOCK_PASSWORD`)
+  are also used for the detail-view preview.
 
 ## 0.1.0 - 2026-12-06
 

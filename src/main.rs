@@ -1,3 +1,4 @@
+mod browser;
 mod config;
 mod epw;
 mod footprint;
@@ -8,6 +9,7 @@ mod merge;
 mod pipeline;
 mod preview;
 mod seed;
+mod update;
 mod watcher;
 mod web;
 mod zipio;
@@ -27,7 +29,7 @@ fn help() -> &'static str {
       Website options:\n  \
         --search <TERM>       Search Component Search Engine; returns refs for AI selection\n  \
         --part <REF>          Show part metadata and SamacSys part ID\n  \
-        --download <REF>      Download the model ZIP and import it into KiCad (no account needed)\n  \
+        --download <REF>      Download the model ZIP and import it into KiCad (needs an account)\n  \
         --page <N>            With --search, result page to show (25 per page, default: 1)\n  \
         --manufacturer <NAME> With --search, only show this manufacturer (names are in the JSON output)\n  \
         --json                Emit machine-readable JSON\n  \
@@ -50,11 +52,14 @@ fn help() -> &'static str {
         --gui                  Open the egui/eframe GUI\n  \
         --watch                Run the headless polling watcher\n  \
         --version              Show the version\n  \
+        --check-update         Check GitHub for a newer version\n  \
+        --update              Install the newest version (Windows; elsewhere shows the download page)\n  \
         --help                 Show this help\n\n\
-      Website requests require curl.exe on PATH (Windows 10/11 includes it).\n\
-      Downloads need no account. To sign in anyway, set LIBDOCK_EMAIL and\n\
-      LIBDOCK_PASSWORD; if the site's sign-in is offline the download continues\n\
-      without it.\n\
+      Website requests go through an embedded browser (Microsoft Edge, Google\n\
+      Chrome or Chromium must be installed; set LIBDOCK_BROWSER to pick one). If\n\
+      the site asks for a check, a browser window opens so you can complete it.\n\
+      The site serves downloads only to signed-in accounts: set LIBDOCK_EMAIL and\n\
+      LIBDOCK_PASSWORD with your free Component Search Engine login.\n\
       REF can be a /part-view/ URL, PART_NUMBER|MANUFACTURER, a part number,\n\
       or a numeric SamacSys part ID.\n\n\
       With one or more ZIP paths the files are processed once and the program exits.\n\
@@ -76,6 +81,8 @@ struct Args {
     save_config: bool,
     watch: bool,
     gui: bool,
+    check_update: bool,
+    update: bool,
     help: bool,
     version: bool,
     search: Option<String>,
@@ -103,6 +110,8 @@ fn parse_args() -> Result<Args, String> {
             "--save-config" => args.save_config = true,
             "--watch" => args.watch = true,
             "--gui" => args.gui = true,
+            "--check-update" => args.check_update = true,
+            "--update" => args.update = true,
             "--json" => args.json = true,
             "--no-import" => args.no_import = true,
             "--search" => args.search = Some(next_value(&mut iter, "--search")?),
@@ -293,7 +302,55 @@ fn run_web_command(command: &str, args: &Args, settings: &Settings) -> ExitCode 
     }
 }
 
+fn run_update_command(install: bool) -> ExitCode {
+    let release = match update::check() {
+        Ok(Some(release)) => release,
+        Ok(None) => {
+            println!("libdock {} is up to date.", update::CURRENT);
+            return ExitCode::SUCCESS;
+        }
+        Err(error) => {
+            eprintln!("error: {}", error);
+            return ExitCode::FAILURE;
+        }
+    };
+    println!(
+        "libdock {} is available (you have {}).\n{}",
+        release.version,
+        update::CURRENT,
+        release.page_url
+    );
+    if !release.notes.is_empty() {
+        println!("\nWhat's new:\n{}\n", release.notes);
+    }
+    if !install {
+        println!("Run libdock --update to install it.");
+        return ExitCode::SUCCESS;
+    }
+    if !release.installable() {
+        eprintln!(
+            "error: libdock cannot update itself on this system; download it from the page above"
+        );
+        return ExitCode::FAILURE;
+    }
+    match update::install(&release) {
+        Ok(()) => {
+            println!(
+                "Updated to libdock {}. Run it again to use the new version.",
+                release.version
+            );
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("error: {}", error);
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn main() -> ExitCode {
+    let _browser = browser::ShutdownGuard;
+    update::remove_old_executable();
     let args = match parse_args() {
         Ok(value) => value,
         Err(error) => {
@@ -308,6 +365,9 @@ fn main() -> ExitCode {
     if args.version {
         println!("libdock {}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
+    }
+    if args.check_update || args.update {
+        return run_update_command(args.update);
     }
 
     if let Some(command) = web_command(&args) {
